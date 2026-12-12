@@ -166,6 +166,18 @@ def _stage_config(dest, known_good, lang, url):
     configure_game._write_lines(os.path.join(cfg_dir, "Config.ini"), lines, bom)
 
 
+def _stage_tmp_fallback(dest, engine):
+    """Copy the compiled RpgtTmpCjkFallback.dll into BepInEx/plugins if built."""
+    sub = "TmpCjkFallback" if engine == "IL2CPP" else "TmpCjkFallbackMono"
+    src = os.path.join(paths.ROOT, "plugins", sub, "bin", "Release",
+                       "RpgtTmpCjkFallback.dll")
+    if not os.path.isfile(src):
+        return
+    dst = os.path.join(dest, "BepInEx", "plugins", "RpgtTmpCjkFallback.dll")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+
+
 def _server_url():
     cfg = core.load_config()
     host = cfg.get("xunity_host", "127.0.0.1")
@@ -219,8 +231,9 @@ def build_mono_x64(harvest_base, overlay_zip, known_good, lang):
     shutil.copytree(base_core, os.path.join(dest, "BepInEx", "core"))
     # 3) Mono overlay on top (adds XUnity.Common.dll + plugins)
     _overlay_zip(overlay_zip, dest)
-    # 4) staged config
+    # 4) staged config + TMP CJK fallback plugin
     _stage_config(dest, known_good, lang, _server_url())
+    _stage_tmp_fallback(dest, "Mono")
 
     ok, _missing = _verify(dest, var["required"])
     return "built" if ok else "staged"
@@ -245,8 +258,9 @@ def build_mono_x86(x86_zip, overlay_zip, known_good, lang):
     _extract_zip(x86_zip, dest, skip_basenames=("changelog.txt",))
     # 2) Mono overlay on top (arch-independent managed DLLs)
     _overlay_zip(overlay_zip, dest)
-    # 3) staged config
+    # 3) staged config + TMP CJK fallback plugin
     _stage_config(dest, known_good, lang, _server_url())
+    _stage_tmp_fallback(dest, "Mono")
 
     print("  base: %s" % os.path.basename(x86_zip))
     ok, _missing = _verify(dest, var["required"])
@@ -286,7 +300,9 @@ def build_il2cpp_x64(base_zip, at_zip, rr_zip, known_good, lang):
         print("  WARN: IL2CPP ResourceRedirector overlay missing (the "
               "AutoTranslator zip already bundles a copy; continuing).")
 
-    # 3) staged config (same XUnity Config.ini schema as Mono)
+    # 3) staged config (same XUnity Config.ini schema as Mono) + TMP fallback
+    _stage_config(dest, known_good, lang, _server_url())
+    _stage_tmp_fallback(dest, "IL2CPP")
     _stage_config(dest, known_good, lang, _server_url())
 
     ok, missing = _verify(dest, var["required"])

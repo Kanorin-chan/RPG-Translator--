@@ -94,6 +94,45 @@ class InstallFontTest(unittest.TestCase):
         self.assertIn("Endpoint=CustomTranslate", text)
         self.assertIn("Language=zh-Hant", text)
 
+    def test_tmp_fallback_for_maps_by_language(self):
+        self.assertEqual(variants.tmp_fallback_for("zh-Hant")["Family"],
+                         "Microsoft JhengHei")
+        self.assertEqual(variants.tmp_fallback_for("zh-Hans")["Family"],
+                         "Microsoft YaHei")
+        self.assertIsNone(variants.tmp_fallback_for("en"))
+        self.assertEqual(variants.tmp_fallback_for("xx")["Family"],
+                         "Microsoft JhengHei")
+
+    def test_write_config_and_reconfigure_write_tmp_plugin_cfg(self):
+        var = variants.VARIANTS[("Mono", "x64")]
+        template = variants.config_template_path(var)
+        if not os.path.isfile(template):
+            self.skipTest("Unity kit not present: %s" % template)
+        with tempfile.TemporaryDirectory() as root:
+            added, dirs = [], []
+            install_game._write_config(
+                root, template, variants.DEFAULT_CONFIG_REL, "zh-Hant",
+                "http://127.0.0.1:4404/translate", added, dirs)
+            cfg_file = os.path.join(root, variants.TMP_FALLBACK_CONFIG_REL)
+            self.assertTrue(os.path.isfile(cfg_file))
+            self.assertIn(variants.TMP_FALLBACK_CONFIG_REL, added)
+            with open(cfg_file, encoding="utf-8") as f:
+                self.assertIn("Family = Microsoft JhengHei", f.read())
+
+            install_game.reconfigure(root, lang="zh-Hans")
+            with open(cfg_file, encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("Family=Microsoft YaHei", text.replace(" ", "").replace("MicrosoftYaHei", "Microsoft YaHei"))
+
+    def test_templates_include_tmp_cjk_fallback_plugin(self):
+        for key, var in variants.VARIANTS.items():
+            tdir = var["template_dir"]
+            if not os.path.isdir(tdir):
+                continue
+            dll = os.path.join(tdir, "BepInEx", "plugins", "RpgtTmpCjkFallback.dll")
+            self.assertTrue(os.path.isfile(dll),
+                            "Missing RpgtTmpCjkFallback.dll in %s" % (key,))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

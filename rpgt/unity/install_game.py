@@ -257,6 +257,30 @@ def _write_config(root, config_template, config_rel, lang, url,
     configure_game._write_lines(dst, new_lines, bom)
     if config_rel not in added_files:
         added_files.append(config_rel)
+    _write_tmp_fallback_config(root, lang, added_files, created_dirs)
+
+
+def _write_tmp_fallback_config(root, lang, added_files=None, created_dirs=None):
+    """Write BepInEx/config/rpgt.tmp-cjk-fallback.cfg for the chosen target
+    language so RpgtTmpCjkFallback picks the right primary CJK font."""
+    font_cfg = variants.tmp_fallback_for(lang)
+    if not font_cfg:
+        return
+    rel = variants.TMP_FALLBACK_CONFIG_REL
+    dst = os.path.join(root, rel)
+    if created_dirs is not None:
+        _makedirs_tracked(os.path.dirname(dst), root, created_dirs)
+    else:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.isfile(dst):
+        lines, bom, nl = configure_game._read_lines(dst)
+        new_lines, _ = configure_game.apply_changes(lines, nl, {"Font": font_cfg})
+        configure_game._write_lines(dst, new_lines, bom)
+    else:
+        body = ["[Font]\r\n"] + ["%s = %s\r\n" % (k, v) for k, v in font_cfg.items()]
+        configure_game._write_lines(dst, body, b"")
+    if added_files is not None and rel not in added_files:
+        added_files.append(rel)
 
 
 def route(engine, arch):
@@ -508,6 +532,8 @@ def reconfigure(game_root, lang="zh-Hant"):
     configure_game._write_lines(cfg_path, new_lines, bom)
     # keep the manifest's recorded language honest, if a manifest exists
     mani = load_manifest(root)
+    added = mani.get("files") if mani else None
+    _write_tmp_fallback_config(root, lang, added_files=added)
     if mani:
         mani["lang"] = lang
         core.atomic_write_json(_manifest_path(root), mani, indent=2)

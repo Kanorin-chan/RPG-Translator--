@@ -31,6 +31,7 @@ from rpgt import paths
 #     XUnity 5.4.5) launched -> XUnity created BepInEx\config\AutoTranslatorConfig.ini
 #     and left BepInEx\AutoTranslator\Config.ini untouched. See STATUS.md.
 DEFAULT_CONFIG_REL = os.path.join("BepInEx", "config", "AutoTranslatorConfig.ini")
+TMP_FALLBACK_CONFIG_REL = os.path.join("BepInEx", "config", "rpgt.tmp-cjk-fallback.cfg")
 
 # The staged NEEDS-file dropped into an IL2CPP template that has its overlay in
 # place but is still missing the BepInEx 6 base.
@@ -108,6 +109,34 @@ def fonts_for(lang):
     if t.startswith("en"):
         return ("", "")
     return ("Microsoft JhengHei", "Microsoft JhengHei")
+
+
+_FALLBACK_CHAIN = (
+    r"C:\Windows\Fonts\msjh.ttc;"
+    r"C:\Windows\Fonts\msyh.ttc;"
+    r"C:\Windows\Fonts\msgothic.ttc;"
+    r"C:\Windows\Fonts\malgun.ttf"
+)
+
+
+def tmp_fallback_for(lang):
+    """Config values for RpgtTmpCjkFallback ([Font] section), or None for English."""
+    t = (lang or "").strip().lower().replace("_", "-")
+    if t.startswith("en"):
+        return None
+    if t.startswith("zh-hans") or t in ("zh-cn", "zh-sg", "chs"):
+        return {
+            "Family": "Microsoft YaHei",
+            "Style": "Regular",
+            "File": r"C:\Windows\Fonts\msyh.ttc",
+            "FallbackFiles": _FALLBACK_CHAIN,
+        }
+    return {
+        "Family": "Microsoft JhengHei",
+        "Style": "Regular",
+        "File": r"C:\Windows\Fonts\msjh.ttc",
+        "FallbackFiles": _FALLBACK_CHAIN,
+    }
 
 
 def config_template_path(variant):
