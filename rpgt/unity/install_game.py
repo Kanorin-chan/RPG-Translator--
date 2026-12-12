@@ -233,6 +233,7 @@ def _write_config(root, config_template, config_rel, lang, url,
                   added_files, created_dirs):
     """Render Config.ini from the staged template with our runtime settings."""
     ofont, ofont_tmp = variants.fonts_for(lang)
+    bundle_rel = _install_font_bundle(root, lang, added_files, created_dirs)
     desired = {
         "Service": {"Endpoint": "CustomTranslate"},
         "General": {"FromLanguage": "ja", "Language": lang},
@@ -246,6 +247,7 @@ def _write_config(root, config_template, config_rel, lang, url,
             # TextMeshPro override, chosen by target language (variants.fonts_for).
             "OverrideFont": ofont,
             "OverrideFontTextMeshPro": ofont_tmp,
+            "FallbackFontTextMeshPro": bundle_rel,
             "EnableUIResizing": "True",
             "AutofitText": "True",
         },
@@ -258,6 +260,24 @@ def _write_config(root, config_template, config_rel, lang, url,
     if config_rel not in added_files:
         added_files.append(config_rel)
     _write_tmp_fallback_config(root, lang, added_files, created_dirs)
+
+
+def _install_font_bundle(root, lang, added_files=None, created_dirs=None):
+    """Copy the prebuilt Unity TMP_FontAsset bundle into BepInEx/fonts/ if
+    available, returning its relative path (or '' if absent / English)."""
+    spec = variants.tmp_bundle_for(lang)
+    if not spec:
+        return ""
+    src, rel = spec
+    dst = os.path.join(root, rel)
+    if created_dirs is not None:
+        _makedirs_tracked(os.path.dirname(dst), root, created_dirs)
+    else:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+    if added_files is not None and rel not in added_files:
+        added_files.append(rel)
+    return rel
 
 
 def _write_tmp_fallback_config(root, lang, added_files=None, created_dirs=None):
@@ -527,12 +547,14 @@ def reconfigure(game_root, lang="zh-Hant"):
                    "EnableShortDelay": "True"},
         "General": {"Language": lang},
     }
+    mani = load_manifest(root)
+    added = mani.get("files") if mani else None
+    bundle_rel = _install_font_bundle(root, lang, added_files=added)
+    desired["Behaviour"] = {"FallbackFontTextMeshPro": bundle_rel}
     lines, bom, nl = configure_game._read_lines(cfg_path)
     new_lines, changes = configure_game.apply_changes(lines, nl, desired)
     configure_game._write_lines(cfg_path, new_lines, bom)
     # keep the manifest's recorded language honest, if a manifest exists
-    mani = load_manifest(root)
-    added = mani.get("files") if mani else None
     _write_tmp_fallback_config(root, lang, added_files=added)
     if mani:
         mani["lang"] = lang

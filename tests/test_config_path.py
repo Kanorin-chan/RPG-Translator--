@@ -118,11 +118,17 @@ class InstallFontTest(unittest.TestCase):
             self.assertIn(variants.TMP_FALLBACK_CONFIG_REL, added)
             with open(cfg_file, encoding="utf-8") as f:
                 self.assertIn("Family = Microsoft JhengHei", f.read())
+            if variants.tmp_bundle_for("zh-Hant"):
+                self.assertTrue(os.path.isfile(
+                    os.path.join(root, "BepInEx", "fonts", "tmp_zh_hant")))
 
             install_game.reconfigure(root, lang="zh-Hans")
             with open(cfg_file, encoding="utf-8") as f:
                 text = f.read()
             self.assertIn("Family=Microsoft YaHei", text.replace(" ", "").replace("MicrosoftYaHei", "Microsoft YaHei"))
+            if variants.tmp_bundle_for("zh-Hans"):
+                with open(os.path.join(root, variants.DEFAULT_CONFIG_REL), encoding="utf-8-sig") as f:
+                    self.assertIn("FallbackFontTextMeshPro=BepInEx\\fonts\\tmp_zh_hans", f.read())
 
     def test_templates_include_tmp_cjk_fallback_plugin(self):
         for key, var in variants.VARIANTS.items():

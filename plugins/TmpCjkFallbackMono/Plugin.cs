@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace RpgtTmpCjkFallback
 {
-    [BepInPlugin("rpgt.tmp-cjk-fallback", "RPGT TMP CJK Fallback", "0.2.6")]
+    [BepInPlugin("rpgt.tmp-cjk-fallback", "RPGT TMP CJK Fallback", "0.2.9")]
     public class Plugin : BaseUnityPlugin
     {
         private ConfigEntry<string> _family, _style, _fontFile, _fallbackFiles;
@@ -119,6 +119,34 @@ namespace RpgtTmpCjkFallback
 
         private bool CreateFallback()
         {
+            // 0) Reuse prebuilt TMP AssetBundle font loaded by XUnity (FallbackFontTextMeshPro) if present
+            if (_propGlobalFallbacks != null)
+            {
+                try
+                {
+                    var g = _propGlobalFallbacks.GetValue(null, null) as IList;
+                    if (g != null)
+                    {
+                        for (int i = 0; i < g.Count; i++)
+                        {
+                            var f = g[i] as UnityEngine.Object;
+                            if (f != null && f.name.StartsWith("tmp_zh_"))
+                            {
+                                _fallback = f;
+                                Logger.LogInfo("reusing prebuilt bundle font from TMP_Settings: " + f.name);
+                                return true;
+                            }
+                        }
+                    }
+                }
+                catch (Exception) { }
+            }
+
+            // 0b) Load prebuilt bundle from BepInEx\fonts\ post-boot (in case XUnity's Chainloader-time load failed)
+            _fallback = TryLoadBundledFont();
+            if (_fallback != null)
+                return true;
+
             // 1) Explicit font file + universal fallback file chain (FreeType SDFAA, 2048x2048)
             var files = new List<string>();
             if (!string.IsNullOrEmpty(_fontFile.Value))
@@ -321,6 +349,57 @@ namespace RpgtTmpCjkFallback
             {
                 Logger.LogInfo("fallback font created: " + _fallback.name);
             }
+        }
+
+        private UnityEngine.Object TryLoadBundledFont()
+        {
+            try
+            {
+                var fontsDir = Path.Combine(Paths.BepInExRootPath, "fonts");
+                if (!Directory.Exists(fontsDir))
+                    return null;
+                var preferHans = (_family.Value ?? "").IndexOf("YaHei", StringComparison.OrdinalIgnoreCase) >= 0;
+                var candidates = preferHans
+                    ? new[] { "tmp_zh_hans", "tmp_zh_hant" }
+                    : new[] { "tmp_zh_hant", "tmp_zh_hans" };
+                Type abType = null;
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    abType = asm.GetType("UnityEngine.AssetBundle", false);
+                    if (abType != null) break;
+                }
+                if (abType == null)
+                    return null;
+                var mLoad = abType.GetMethod("LoadFromFile", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string) }, null);
+                var mAll = abType.GetMethod("LoadAllAssets", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(Type) }, null);
+                if (mLoad == null || mAll == null)
+                    return null;
+                foreach (var name in candidates)
+                {
+                    var p = Path.Combine(fontsDir, name);
+                    if (!File.Exists(p))
+                        continue;
+                    var ab = mLoad.Invoke(null, new object[] { p });
+                    if (ab == null)
+                    {
+                        Logger.LogWarning("post-boot AssetBundle.LoadFromFile returned null: " + p);
+                        continue;
+                    }
+                    var assets = mAll.Invoke(ab, new object[] { _tmpFontType }) as UnityEngine.Object[];
+                    if (assets != null && assets.Length > 0 && assets[0] != null)
+                    {
+                        var fa = assets[0];
+                        fa.hideFlags = HideFlags.HideAndDontSave;
+                        Logger.LogInfo("loaded prebuilt bundle font post-boot: " + fa.name);
+                        return fa;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Logger.LogWarning("TryLoadBundledFont failed: " + InnerMessage(e));
+            }
+            return null;
         }
 
         private UnityEngine.Object TryCreateByFamily(string family, string style)

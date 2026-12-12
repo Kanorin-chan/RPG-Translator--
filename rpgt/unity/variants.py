@@ -32,6 +32,7 @@ from rpgt import paths
 #     and left BepInEx\AutoTranslator\Config.ini untouched. See STATUS.md.
 DEFAULT_CONFIG_REL = os.path.join("BepInEx", "config", "AutoTranslatorConfig.ini")
 TMP_FALLBACK_CONFIG_REL = os.path.join("BepInEx", "config", "rpgt.tmp-cjk-fallback.cfg")
+FONT_BUNDLE_DIR = os.path.join(paths.UNITY_DIR, "fonts")
 
 # The staged NEEDS-file dropped into an IL2CPP template that has its overlay in
 # place but is still missing the BepInEx 6 base.
@@ -137,6 +138,20 @@ def tmp_fallback_for(lang):
         "File": r"C:\Windows\Fonts\msjh.ttc",
         "FallbackFiles": _FALLBACK_CHAIN,
     }
+
+
+def tmp_bundle_for(lang):
+    """(src_abspath, game_relpath) for a prebuilt Unity TMP_FontAsset bundle,
+    or None when English or not yet built."""
+    t = (lang or "").strip().lower().replace("_", "-")
+    if t.startswith("en"):
+        return None
+    name = ("tmp_zh_hans" if (t.startswith("zh-hans") or t in ("zh-cn", "zh-sg", "chs"))
+            else "tmp_zh_hant")
+    src = os.path.join(FONT_BUNDLE_DIR, name)
+    if not os.path.isfile(src):
+        return None
+    return src, os.path.join("BepInEx", "fonts", name)
 
 
 def config_template_path(variant):
