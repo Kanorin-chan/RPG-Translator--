@@ -1,64 +1,22 @@
 # -*- coding: utf-8 -*-
 """Shared UI helpers for RPG-Translator pages: tables, log text, drop targets,
 settings persistence. No translation logic. Stdlib only."""
-import json
 import os
 import sys
 import tkinter as tk
 from tkinter import ttk
+
+from rpgt.ui_logic import LANG_BY_LABEL, LANG_CHOICES  # noqa: F401  (re-exported)
+from rpgt.ui_state import load_ui_state, save_ui_state, ui_json_path  # noqa: F401  (re-exported)
 
 try:
     from tkinterdnd2 import DND_FILES
 except Exception:  # optional
     DND_FILES = None
 
-LANG_CHOICES = [
-    ("Traditional Chinese", "Traditional Chinese", "zh-Hant"),
-    ("Simplified Chinese", "Simplified Chinese", "zh-Hans"),
-    ("English", "English", "en"),
-]
-LANG_BY_LABEL = {c[0]: c for c in LANG_CHOICES}
+from rpgt.ui_logic import fmt_eta  # noqa: E402,F401  (moved; pages import it from here)
+
 MAX_LOG_LINES = 1000
-
-
-def ui_json_path():
-    base = os.environ.get("APPDATA")
-    d = os.path.join(base, "RPG-Translator") if base else os.path.dirname(
-        os.path.abspath(__file__))
-    return os.path.join(d, "ui.json")
-
-
-def load_ui_state():
-    try:
-        with open(ui_json_path(), encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save_ui_state(state):
-    try:
-        path = ui_json_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
-        return True
-    except Exception:
-        return False
-
-
-def fmt_eta(seconds):
-    seconds = int(seconds)
-    if seconds < 60:
-        return "%ds" % seconds
-    m, s = divmod(seconds, 60)
-    if m < 60:
-        return "%dm%02ds" % (m, s)
-    h, m = divmod(m, 60)
-    return "%dh%02dm" % (h, m)
 
 
 def oneline(s, n=120):

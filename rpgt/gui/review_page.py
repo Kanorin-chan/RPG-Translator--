@@ -6,19 +6,25 @@ ReviewPage(parent, get_project, actions). `actions` is supplied by the host:
                                     then calls page.refresh_lines(ids)
   actions["save"]()                 persist the project
   actions["status"](text)           status-bar message
+Replace all: exact text, in the translations of the lines the filter shows (plus speaker names),
+never inside RPG Maker codes; one level of undo.
 Uses only ttk style names (works under theme.py's dark theme or plain ttk).
 Stdlib only.
 """
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
+
+from rpgt import runner
+from rpgt import ui_logic
+from rpgt.ui_logic import filter_lines, shown_status
 
 CHUNK = 500            # rows inserted per after() tick
 MAX_CELL = 300         # chars of the first line shown in a cell
 STATUS_FILTERS = ("all", "flagged", "kept", "ok", "new", "edited", "skipped")
 COLUMNS = (("n", "#", 56, "e", False), ("scene", "scene", 110, "w", False),
-           ("speaker", "speaker", 90, "w", False), ("source", "source", 300, "w", True),
-           ("translation", "translation", 300, "w", True),
-           ("status", "status", 70, "w", False))
+           ("speaker", "speaker", 90, "w", False), ("source", "source", 145, "w", True),
+           ("translation", "translation", 145, "w", True),
+           ("status", "status", 70, "w", False), ("why", "why", 190, "w", False))
 
 
 def _cell(s):
@@ -37,8 +43,6 @@ class ReviewPage(ttk.Frame):
         self.actions = actions
         self._lines = []         # Line objects in play order
         self._idx = {}           # line id -> index into _lines
-        self._low = []           # lowercase "source\ntranslation" per line
-        self._scene_low = []     # lowercase scene per line
         self._visible = []       # indices currently matching the filter
         self._prev = {}          # line id -> (translation, status) before last edit
         self._gen = 0            # bumps to cancel a stale chunked fill
@@ -47,6 +51,7 @@ class ReviewPage(ttk.Frame):
         self._ctx_job = None
         self.loading = False
         self._cur = None         # index of the line shown in the detail panel
+        self._undo = None        # what the last Replace all changed, to put it back
 
         self.v_status = tk.StringVar(value="all")
         self.v_scene = tk.StringVar()
@@ -54,6 +59,8 @@ class ReviewPage(ttk.Frame):
         self.v_k = tk.IntVar(value=4)
         self.v_count = tk.StringVar(value="0 of 0 lines")
         self.v_head = tk.StringVar(value="No line selected")
+        self.v_find = tk.StringVar()
+        self.v_repl = tk.StringVar()
 
         self._build()
         self._init_colors()
@@ -131,6 +138,13 @@ class ReviewPage(ttk.Frame):
                    command=self.toggle_flag).pack(side="left", padx=6)
         ttk.Button(btns, text="Select all",
                    command=self.select_all).pack(side="left")
+        self.btn_undo = ttk.Button(btns, text="Undo", command=self.undo_replace, state="disabled")
+        self.btn_undo.pack(side="right")
+        ttk.Button(btns, text="Replace all", command=self.replace_all).pack(side="right", padx=6)
+        ttk.Entry(btns, textvariable=self.v_repl, width=11).pack(side="right")
+        ttk.Label(btns, text="→").pack(side="right", padx=4)
+        ttk.Entry(btns, textvariable=self.v_find, width=11).pack(side="right")
+        ttk.Label(btns, text="Replace").pack(side="right", padx=(10, 4))
 
         for w in (self.tree, self.t_tr, self.t_src, self.t_ctx, self.ent_search,
                   self.cb_scene, self.cb_status):
@@ -215,14 +229,14 @@ class ReviewPage(ttk.Frame):
     def load(self, project):
         """(Re)populate from `project` (None clears)."""
         self._prev.clear()
+        self._undo = None
+        self.btn_undo.config(state="disabled")
         self._cur = None
         if project is None:
             self._lines = []
         else:
             self._lines = sorted(project.lines, key=lambda l: l.order)
         self._idx = {l.id: i for i, l in enumerate(self._lines)}
-        self._low = [(l.source + "\n" + l.translation).lower() for l in self._lines]
-        self._scene_low = [l.scene.lower() for l in self._lines]
         scenes, seen = [], set()
         for l in self._lines:
             if l.scene not in seen:
@@ -261,7 +275,6 @@ class ReviewPage(ttk.Frame):
             if i is None:
                 continue
             l = self._lines[i]
-            self._low[i] = (l.source + "\n" + l.translation).lower()
             iid = "r%d" % i
             if self.tree.exists(iid):
                 self.tree.item(iid, values=self._values(i), tags=self._tags(l))
@@ -271,14 +284,10 @@ class ReviewPage(ttk.Frame):
             self._show_detail()
 
     # ---- rows ----
-    @staticmethod
-    def _shown_status(l):
-        return "flagged" if l.flagged else l.status
-
     def _values(self, i):
         l = self._lines[i]
         return (l.order + 1, l.scene, l.speaker, _cell(l.source),
-                _cell(l.translation), self._shown_status(l))
+                _cell(l.translation), shown_status(l), runner.why(l))
 
     def _tags(self, l):
         if l.flagged:
@@ -293,26 +302,10 @@ class ReviewPage(ttk.Frame):
 
     def _apply_filter(self):
         self._search_job = None
-        st = self.v_status.get()
-        sc = self.v_scene.get().strip().lower()
-        tx = self.v_text.get().strip().lower()
-        lines, low, slow = self._lines, self._low, self._scene_low
-        vis = []
-        for i in range(len(lines)):
-            l = lines[i]
-            if st != "all":
-                if st == "flagged":
-                    if not l.flagged:
-                        continue
-                elif l.status != st:
-                    continue
-            if sc and sc not in slow[i]:
-                continue
-            if tx and tx not in low[i]:
-                continue
-            vis.append(i)
+        vis = filter_lines(self._lines, self.v_status.get(), self.v_scene.get(),
+                           self.v_text.get())
         self._visible = vis
-        self.v_count.set("%d of %d lines" % (len(vis), len(lines)))
+        self.v_count.set("%d of %d lines" % (len(vis), len(self._lines)))
         self._fill()
 
     def _fill(self):
@@ -368,11 +361,16 @@ class ReviewPage(ttk.Frame):
             i = int(sel[0][1:])
             l = self._lines[i]
             self._cur = i
-            self.v_head.set("#%d   %s   %s   [%s]" % (
-                l.order + 1, l.scene, l.speaker or "-", self._shown_status(l)))
+            why = runner.why(l)
+            self.v_head.set("#%d   %s   %s   [%s%s]%s" % (
+                l.order + 1, l.scene, l.speaker or "-", shown_status(l),
+                " · " + why if why else "", "   by %s" % l.by if l.by else ""))
             self._set_text(self.t_src, l.source)
             self._set_text(self.t_tr, l.translation)
-            self._set_text(self.t_ctx, self._context_text(l))
+            ctx = self._context_text(l)
+            if l.status == "kept" and l.rejected:
+                ctx = "Rejected answer (%s):\n%s\n\n%s" % (why, l.rejected, ctx)
+            self._set_text(self.t_ctx, ctx)
         for b in (self.btn_save, self.btn_revert):
             b.state(["!disabled"] if editable else ["disabled"])
 
@@ -418,8 +416,8 @@ class ReviewPage(ttk.Frame):
         if new == l.translation:
             self._status("No change")
             return
-        self._prev[l.id] = (l.translation, l.status)
-        l.translation, l.status = new, "edited"
+        self._prev[l.id] = (l.translation, l.status, l.by)
+        l.translation, l.status, l.by = new, "edited", "hand"
         self.refresh_lines([l.id])
         self._status("Edited line #%d" % (l.order + 1))
         if self.actions.get("save"):
@@ -433,9 +431,48 @@ class ReviewPage(ttk.Frame):
         if prev is None:
             self._status("Nothing to revert for this line")
             return
-        l.translation, l.status = prev
+        l.translation, l.status, l.by = prev
         self.refresh_lines([l.id])
         self._status("Reverted line #%d" % (l.order + 1))
+        if self.actions.get("save"):
+            self.actions["save"]()
+
+    def replace_all(self):
+        """Replace the exact Replace text in the shown lines' translations and in speaker names."""
+        find, repl = self.v_find.get(), self.v_repl.get()
+        if not find or find == repl:
+            self._status("Type the wrong text and what it should be")
+            return
+        p = self.get_project()
+        # what the filter shows; kept/new lines still hold the Japanese
+        hits, places, name_hits = ui_logic.plan_replace(
+            [self._lines[i] for i in self._visible], p, find, repl)
+        if not hits and not name_hits:
+            self._status("Not found in the shown translations: %s" % find)
+            return
+        msg = "Replace \u201c%s\u201d with \u201c%s\u201d in %d line(s) (%d place(s))" % (
+            find, repl, len(hits), places)
+        if name_hits:
+            msg += " and %d speaker name(s), in every scene" % len(name_hits)
+        if not messagebox.askokcancel("Replace all", msg + "?\n\nChanged lines are marked edited, "
+                                      "so Translate will not overwrite them.", parent=self):
+            return
+        self._undo = ui_logic.apply_replace(p, hits, name_hits)
+        self.refresh_lines([l.id for l, _ in hits])
+        self.btn_undo.config(state="normal")
+        self._status("Replaced %d place(s) in %d line(s)%s" % (
+            places, len(hits), " and %d name(s)" % len(name_hits) if name_hits else ""))
+        if self.actions.get("save"):
+            self.actions["save"]()
+
+    def undo_replace(self):
+        if not self._undo:
+            return
+        undo, self._undo = self._undo, None
+        lines = ui_logic.undo_replace(self.get_project(), undo)
+        self.refresh_lines([l.id for l in lines])
+        self.btn_undo.config(state="disabled")
+        self._status("Undid the last Replace all")
         if self.actions.get("save"):
             self.actions["save"]()
 

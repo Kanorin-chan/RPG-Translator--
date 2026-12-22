@@ -22,8 +22,13 @@ Standard library only. Run with PYTHONUTF8=1 on Windows:
 Endpoints:
     GET /translate?from=ja&to=zh-Hant&text=...   -> translated plain text
     GET /  or  /health                            -> "ok"
+    GET /stats                                    -> JSON counters
+    GET /failures                                 -> JSON, last 50 failed lines
+    POST /cache {"to","source","translation"}     -> edit a cache entry (or a JSON list of them)
+        only application/json, no Origin header (no browser page), body <= CACHE_POST_MAX
 """
 
+import argparse
 import collections
 import datetime
 import json
@@ -34,6 +39,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from rpgt import core
+from rpgt import providers
+from rpgt import unity
 
 from rpgt import paths
 os.makedirs(paths.DATA_DIR, exist_ok=True)
@@ -64,6 +71,37 @@ _dirty_since_save = 0
 # because this is a ThreadingHTTPServer.
 _ctx_window = collections.deque(maxlen=CONTEXT_WINDOW)
 _ctx_lock = threading.Lock()
+
+# --- live counters + recent-failure ring (own lock; read by /stats, /failures) --
+_stats_lock = threading.Lock()
+_hits = 0
+_misses = 0
+_new_ms = collections.deque(maxlen=200)   # dt_ms of the last 200 non-cached lines
+_failures = collections.deque(maxlen=50)  # {"time","source","reason","rejected","to"}
+
+
+def _reset_stats():
+    global _hits, _misses
+    with _stats_lock:
+        _hits = _misses = 0
+        _new_ms.clear()
+        _failures.clear()
+
+
+def _cache_key(to_code, text):
+    """Cache is keyed by "to|text" ONLY (see translate_one)."""
+    return "%s|%s" % (to_code or "", text)
+
+
+def _stats_snapshot():
+    with _cache_lock:
+        cached = len(_cache)
+    with _stats_lock:
+        ms = list(_new_ms)
+        hits, misses = _hits, _misses
+    return {"cached": cached, "hits": hits, "misses": misses,
+            "avg_ms_new": int(sum(ms) / len(ms)) if ms else 0,
+            "provider": core.brain_of(CFG)}
 
 
 def _log(line):
@@ -137,18 +175,23 @@ def translate_one(from_code, to_code, text):
     # key, so the hit rate stays high. Tradeoff: a cache HIT returns the stored
     # translation verbatim and ignores the current rolling context; context only
     # improves the FIRST translation of each unique line, repeats stay instant.
-    key = "%s|%s" % (to_code or "", text)
+    key = _cache_key(to_code, text)
 
     # cache hit?
     with _cache_lock:
         cached = _cache.get(key)
         hit = key in _cache
     if hit:
+        global _hits
+        with _stats_lock:
+            _hits += 1
         # Still advance the window so context tracks true play order for the
         # NEXT (uncached) line, even though this hit itself skipped the model.
         if CONTEXT_ENABLED:
             with _ctx_lock:
                 _ctx_window.append((text, cached))
+        _log("cache  %s %s  ctx=0  %s -> %s"
+             % ((from_code or "?"), (to_code or "?"), _short(text), _short(cached)))
         return cached
 
     # Snapshot the current window as reference-only context for THIS translation.
@@ -163,18 +206,27 @@ def translate_one(from_code, to_code, text):
 
     t0 = time.time()
     try:
-        result, status = core.translate_text(
+        result, status, reason, rejected = core.translate_text_ex(
             req_cfg, GLOSSARY, text, mode="dynamic", context=context
         )
     except Exception as e:  # absolute belt-and-suspenders — never 500
         core.log_failure(text, "<server error: %r>" % e, "server_exception")
-        result, status = text, "fail"
+        result, status, reason, rejected = text, "fail", "server_exception", ""
     dt_ms = int((time.time() - t0) * 1000)
+    global _misses
+    with _stats_lock:
+        _misses += 1
+        _new_ms.append(dt_ms)
+        if status == "fail":
+            _failures.append({"time": datetime.datetime.now().strftime("%H:%M:%S"),
+                              "source": text, "reason": reason or "failed",
+                              "rejected": rejected or "", "to": to_code or ""})
 
-    with _cache_lock:
-        _cache[key] = result
-        _dirty_since_save += 1
-    _save_cache()
+    if status != "fail":  # a failure must stay retryable once the brain is back
+        with _cache_lock:
+            _cache[key] = result
+            _dirty_since_save += 1
+        _save_cache()
 
     # Push AFTER translating (drop oldest via maxlen).
     if CONTEXT_ENABLED:
@@ -202,12 +254,73 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def _send_json(self, obj, code=200):
+        payload = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
+        if path != "/cache":
+            self._send_text("not found", 404)
+            return
+        self.close_connection = True   # a refused body is never read
+        if self.headers.get("Origin") is not None:
+            self._send_text("forbidden: not for web pages", 403)
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self._send_text("need Content-Type: application/json", 415)
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > unity.CACHE_POST_MAX:
+            self._send_text("body over %d bytes" % unity.CACHE_POST_MAX, 413)
+            return
+        try:
+            body = json.loads(self.rfile.read(n).decode("utf-8"))
+            items = body if isinstance(body, list) else [body]
+            if not items:
+                raise ValueError("empty list")
+            edits = []
+            for it in items:
+                to, src, tr = it["to"], it["source"], it["translation"]
+                if not all(isinstance(v, str) for v in (to, src, tr)) or not src:
+                    raise ValueError("fields must be strings, source non-empty")
+                edits.append((to, src, tr))
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError) as e:
+            self._send_text("bad request: need JSON {to, source, translation} or a list of "
+                            "them (%s)" % e, 400)
+            return
+        global _dirty_since_save
+        with _cache_lock:
+            for to, src, tr in edits:
+                _cache[_cache_key(to, src)] = tr
+            _dirty_since_save += len(edits)
+        _save_cache(force=True)
+        self._send_json({"ok": True, "n": len(edits)})
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
 
         if path in ("/", "/health"):
             self._send_text("ok")
+            return
+
+        if path == "/stats":
+            self._send_json(_stats_snapshot())
+            return
+
+        if path == "/failures":
+            with _stats_lock:
+                snap = list(_failures)
+            self._send_json(snap)
             return
 
         if path == "/translate":
@@ -228,7 +341,32 @@ class Handler(BaseHTTPRequestHandler):
         self._send_text("ok")
 
 
-def main():
+def provider_cfg(pid, base):
+    """config.json settings + the provider profile's endpoint, model and thinking-off."""
+    by_id = {p["id"]: p for p in providers.load_providers()}
+    if pid not in by_id:
+        raise ValueError("no provider %r in %s" % (pid, providers.providers_path()))
+    # thinking adds seconds per line; text on screen cannot wait for it
+    return providers.make_cfg(base, dict(by_id[pid], thinking="off"))
+
+
+def configure(argv):
+    """--provider ID switches the brain from config.json to that profile."""
+    global CFG
+    ap = argparse.ArgumentParser(prog="python -m rpgt.unity.server")
+    ap.add_argument("--provider", help="provider profile id (default: config.json)")
+    args = ap.parse_args(argv)
+    if args.provider:
+        CFG = provider_cfg(args.provider, CFG)
+    return CFG
+
+
+def main(argv=None):
+    try:
+        configure(argv)
+    except ValueError as e:
+        print("error: %s" % e, flush=True)
+        raise SystemExit(2)
     _load_cache()
     host = CFG.get("xunity_host", "127.0.0.1")
     port = int(CFG.get("xunity_port", 4404))
@@ -240,7 +378,8 @@ def main():
         "=" * 64,
         " eroge-translator  ·  XUnity CustomTranslate server",
         "=" * 64,
-        " Model      : %s" % CFG.get("model", "?"),
+        " Brain      : %s" % ("%s (%s)" % (CFG["provider"]["id"], providers.describe(CFG["provider"]))
+                              if CFG.get("provider") else "config.json · %s" % CFG.get("model", "?")),
         " Mode       : dynamic (JA / EN / mixed -> %s)"
         % CFG.get("target_language", "Traditional Chinese"),
         " Cache      : %s (%d entries loaded)" % (

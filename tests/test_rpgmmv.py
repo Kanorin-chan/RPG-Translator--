@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from rpgt.readers import rpgmmv
 from rpgt.readers.base import PatchError
@@ -308,6 +309,143 @@ class TestMZ(Base):
         R.apply(self.root, self.out, ls)
         got = json.loads(read(self.out, "data/CommonEvents.json"))[1]["list"][0]["parameters"][3]
         self.assertEqual(got, {"text": "text", "n": "5"})
+
+    def _ref_game(self):
+        """A plugin whose header declares its argument types and whose config defines lookup keys."""
+        js = os.path.join(self.root, "js")
+        os.makedirs(os.path.join(js, "plugins"), exist_ok=True)
+        with open(os.path.join(js, "plugins", "Ach.js"), "w", encoding="utf-8") as f:
+            f.write("/*:\n * @param pos\n * @type select\n * @option 下\n * @param label\n * @text 名\n"
+                    " * * * @command gain\n * @arg key\n * @type string\n * @arg msg\n * @type multiline_string\n"
+                    " * @arg speed\n * @type combo\n * @option 速い\n * @arg target\n * @desc 対象\n"
+                    " * @help\n * @type string\n */\n")
+        conf = json.dumps([json.dumps({"key": "実績一", "title": "題"}, ensure_ascii=False)], ensure_ascii=False)
+        with open(os.path.join(js, "plugins.js"), "w", encoding="utf-8") as f:
+            f.write("var $plugins =\n" + json.dumps([{"name": "Ach", "status": True, "description": "",
+                    "parameters": {"list": conf, "pos": "下", "label": "達成"}}], ensure_ascii=False) + ";\n")
+        p = os.path.join(self.root, "data", "CommonEvents.json")
+        d = jload(p)
+        d[1]["list"] = [cmd(357, "Ach", "gain", "x", {"key": "実績一", "msg": "やった", "speed": "速い",
+                                                      "target": "セルフ"}),
+                        cmd(357, "Ach", "gain", "x", {"key": "自由文"}), cmd(0)]
+        dump(p, d, "lines")
+
+    def test_plugin_identifiers_are_not_text(self):
+        self._ref_game()
+        got = [l.source for l in R.extract(self.root) if l.kind == "plugin"]
+        # 実績一 = key defined in the plugin's config, 速い = combo, セルフ = undeclared arg, 下 = select
+        self.assertEqual(got, ["やった", "自由文", "達成"])
+
+    def test_apply_ignores_identifiers_translated_by_an_older_project(self):
+        self._ref_game()
+        with mock.patch.object(rpgmmv._PluginInfo, "is_text", lambda *a, **k: True):
+            ls = R.extract(self.root)  # what a project saved before this rule looks like
+        for l in ls:
+            if l.kind == "plugin":
+                l.translation = "T" + l.source
+        R.apply(self.root, self.out, ls)
+        c = json.loads(read(self.out, "data/CommonEvents.json"))[1]["list"]
+        self.assertEqual(c[0]["parameters"][3],
+                         {"key": "実績一", "msg": "Tやった", "speed": "速い", "target": "セルフ"})
+        self.assertEqual(c[1]["parameters"][3], {"key": "T自由文"})
+        js = read(self.out, "js/plugins.js").decode("utf-8")
+        self.assertIn('"pos": "下", "label": "T達成"', js)
+
+    # --- speaker name box (101 parameter 4) ---
+
+    def test_namebox_written_even_when_the_message_is_unchanged(self):
+        ls = R.extract(self.root)
+        for l in ls:
+            if l.speaker == "ナレ":
+                self.assertTrue(l.locator["namebox"])
+                l.locator["speaker_tr"] = "旁白"
+        a = next(l for l in ls if l.source.startswith("こんにちは"))
+        a.translation = "你好\n好嗎？"
+        R.apply(self.root, self.out, ls)
+        c = json.loads(read(self.out, "data/Map001.json"))["events"][1]["pages"][0]["list"]
+        self.assertEqual([x["parameters"][4] for x in c if x["code"] == 101], ["旁白", "旁白"])
+        self.assertEqual([x["parameters"][0] for x in c if x["code"] == 401], ["你好", "好嗎？", "さよなら"])
+
+    def test_namebox_stale_speaker_aborts(self):
+        ls = R.extract(self.root)
+        a = next(l for l in ls if l.speaker == "ナレ")
+        a.speaker, a.locator["speaker_tr"] = "別人", "X"
+        with self.assertRaises(PatchError):
+            R.apply(self.root, self.out, ls)
+
+    # --- text packed as JSON inside one plugin parameter ---
+
+    def _nested_game(self):
+        js = os.path.join(self.root, "js")
+        os.makedirs(os.path.join(js, "plugins"), exist_ok=True)
+        with open(os.path.join(js, "plugins", "Ach.js"), "w", encoding="utf-8") as f:
+            f.write("/*:\n * @param list\n * @type struct<Item>[]\n * @param loose\n * @type string[]\n */\n"
+                    "/*~struct~Item:\n * @param key\n * @type string\n * @param title\n * @type string\n"
+                    " * @param hint\n * @type multiline_string\n * @param text\n * @type select\n */\n")
+        self.items = [{"key": "実績一", "title": "題一", "hint": "ヒント\n\"二\"", "text": "上"},
+                      {"key": "実績二", "title": "題二", "hint": "", "text": "下"}]
+        pack = lambda v: json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+        with open(os.path.join(js, "plugins.js"), "w", encoding="utf-8", newline="") as f:
+            f.write("var $plugins =\n" + pack([{"name": "Ach", "status": True, "description": "", "parameters":
+                    {"list": pack([pack(i) for i in self.items]), "loose": pack(["コマンド"])}}]) + ";\n")
+
+    def _packed_items(self, text):
+        d = json.loads(text[text.index("["):text.rindex("]") + 1])
+        return [json.loads(i) for i in json.loads(d[0]["parameters"]["list"])]
+
+    def test_nested_plugin_text_roundtrip(self):
+        self._nested_game()
+        ls = R.extract(self.root)
+        got = [l for l in ls if l.file == "js/plugins.js"]
+        self.assertEqual([l.source for l in got], ["題一", "ヒント\n\"二\"", "題二"])
+        self.assertEqual(got[0].id, "js/plugins.js#0/parameters/list/0/title")
+        for l in got:
+            l.translation = "譯" + l.source
+        R.apply(self.root, self.out, ls)
+        items = self._packed_items(read(self.out, "js/plugins.js").decode("utf-8"))
+        self.assertEqual(items, [dict(self.items[0], title="譯題一", hint="譯ヒント\n\"二\""),
+                                 dict(self.items[1], title="譯題二")])
+
+    def test_nested_untouched_bytes_are_kept(self):
+        self._nested_game()
+        ls = R.extract(self.root)
+        l = next(l for l in ls if l.source == "題一")
+        l.translation = "X"
+        R.apply(self.root, self.out, ls)
+        self.assertEqual(read(self.out, "js/plugins.js").decode("utf-8"),
+                         read(self.root, "js/plugins.js").decode("utf-8").replace("題一", "X", 1))
+
+    def test_nested_stale_aborts(self):
+        self._nested_game()
+        ls = R.extract(self.root)
+        l = next(l for l in ls if l.source == "題一")
+        l.source, l.translation = "別", "X"
+        with self.assertRaises(PatchError):
+            R.apply(self.root, self.out, ls)
+
+    # --- coverage: an independent look at the raw files ---
+
+    def test_coverage_reports_what_no_line_covers(self):
+        self._nested_game()
+        p = os.path.join(self.root, "data", "CommonEvents.json")
+        d = jload(p)
+        d[1]["list"] = (msg(["テスト"], "ナレ") + [cmd(122, 5, 5, 0, 4, "\"エキ\""), cmd(108, "コメント"), cmd(0)])
+        dump(p, d, "lines")
+        p = os.path.join(self.root, "data", "System.json")
+        dump(p, dict(jload(p), variables=["", "日付ラベル"]))
+        rep = R.coverage(self.root, R.extract(self.root))
+        self.assertIn(("System / variables", 1, "日付ラベル", False), rep)
+        shown = {w: (n, ex) for w, n, ex, drawn in rep if drawn}
+        self.assertEqual(shown["event command 122 (set variable)"], (1, "\"エキ\""))
+        self.assertEqual(shown["plugins.js / Ach / loose"][0], 1)
+        self.assertFalse([w for w in shown if "speaker" in w or "message" in w or "title" in w])
+        self.assertTrue([w for w, n, ex, drawn in rep if not drawn and "108" in w])
+
+    def test_coverage_is_independent_of_the_line_list(self):
+        rep = R.coverage(self.root, [])
+        where = {w: n for w, n, ex, drawn in rep if drawn}
+        self.assertGreaterEqual(where["event command 101 (speaker name)"], 3)
+        self.assertGreaterEqual(where["event command 401 (message)"], 3)
 
 
 if __name__ == "__main__":

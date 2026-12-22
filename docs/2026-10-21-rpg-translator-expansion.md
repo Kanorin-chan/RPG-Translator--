@@ -104,6 +104,9 @@ Button on the provider page, runs before a job.
 5. Save to the provider profile with a timestamp; re-test on demand.
 6. Exponential backoff on 429 during real runs, honoring `Retry-After`.
 
+> **Superseded 2026-12-06 (steps 1–4):** the ladder became a search with one answer.
+> See `docs/2026-12-06-concurrency-probe-search.md`.
+
 Thresholds are tunables to set from a real measurement — not invented constants.
 (Today's `concurrency: 4` was hand-measured for local; the probe replaces that.)
 

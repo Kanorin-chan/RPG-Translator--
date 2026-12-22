@@ -11,5 +11,7 @@ ported, the original licence applies to that code.
 | [RPGMLocalizer](https://github.com/Lord0fTurk/RPGMLocalizer) (Lord0fTurk) | GPL-3.0 | Read for ideas only (scene grouping, code shielding). No code copied. |
 | [XUnity.AutoTranslator](https://github.com/bbepis/XUnity.AutoTranslator) + [BepInEx](https://github.com/BepInEx/BepInEx) | MIT / LGPL | Installed into Unity games by the XUnity wizard. Not bundled in this repo. |
 | [DxLib](https://dxlib.xsrv.jp/) archive format | zlib | Format reference for `.wolf` archives. |
+| [Figtree](https://github.com/erikdkennedy/figtree) (The Figtree Project Authors) | SIL OFL 1.1 | The web UI's font, bundled as woff2 (latin subset, weights 400–800) in `rpgt/web/ui/fonts/` with its licence `OFL.txt`. |
+| [pywebview](https://github.com/r0x0r/pywebview) | BSD-3-Clause | The web UI's desktop window (pip dependency, not bundled). |
 
 Inspired by Translator++.

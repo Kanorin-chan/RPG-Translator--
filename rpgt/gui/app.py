@@ -30,11 +30,12 @@ from tkinter import ttk
 
 from rpgt import paths  # noqa: F401  (run as `python -m rpgt`, so the package is importable)
 
-from rpgt import core            # noqa: E402
+from rpgt import library        # noqa: E402
+from rpgt import project_ops     # noqa: E402
 from rpgt import providers       # noqa: E402
 from rpgt.gui import theme           # noqa: E402
-from rpgt.gui.app_common import (LANG_BY_LABEL, LANG_CHOICES, load_ui_state,  # noqa: E402,F401
-                        save_ui_state)
+from rpgt.ui_state import (default_settings, load_ui_state, save_ui_state,  # noqa: E402,F401
+                           settings_from)
 
 try:  # tkinterdnd2 is optional: without it the app is Browse-only
     from tkinterdnd2 import TkinterDnD
@@ -44,7 +45,7 @@ except Exception:  # pragma: no cover - environment dependent
     _DND_IMPORTED = False
 
 APP_TITLE = "RPG-Translator"
-PAGES = [("projects", "Projects"), ("review", "Review"), ("providers", "Providers"),
+PAGES = [("games", "Games"), ("projects", "Projects"), ("review", "Review"), ("providers", "Providers"),
          ("xunity", "XUnity / MTool"), ("settings", "Settings")]
 MSGS_PER_TICK = 300
 
@@ -57,24 +58,6 @@ def create_root():
         except Exception as e:  # pragma: no cover
             sys.stderr.write("tkinterdnd2 init failed; drag-drop disabled: %r\n" % e)
     return tk.Tk(), False
-
-
-def default_settings():
-    cfg = {}
-    try:
-        cfg = core.load_config()
-    except Exception:
-        pass
-    lang = cfg.get("target_language", "Traditional Chinese")
-    if lang not in LANG_BY_LABEL:
-        lang = LANG_CHOICES[0][0]
-    return {
-        "target_language": lang, "mode": cfg.get("mode", "dynamic"),
-        "context_window": int(cfg.get("context_window", 4)),
-        "batch_size": int(cfg.get("batch_size", 40)),
-        "theme": "dark", "projects_dir": "", "backups_dir": "",
-        "default_provider": "",
-    }
 
 
 class App:
@@ -90,13 +73,11 @@ class App:
         self.project_path = None
         self.provider_items = []          # filled by ProvidersPage, shared by reference
         self.projects = self.review = self.providers_page = None
-        self.xunity = self.settings_page = None
+        self.xunity = self.settings_page = self.games_page = None
+        self.games = library.load()        # every game folder opened, shared with the Games page
 
         self.ui_state = load_ui_state()
-        self.settings = default_settings()
-        saved = self.ui_state.get("settings")
-        if isinstance(saved, dict):
-            self.settings.update({k: v for k, v in saved.items() if k in self.settings})
+        self.settings = settings_from(self.ui_state)
 
         root.title(APP_TITLE)
         self.palette, self.fonts = theme.apply_theme(root, self.settings["theme"])
@@ -179,6 +160,7 @@ class App:
                       style="Bar.TLabel").pack(side="right")
 
     def _build_pages(self, start_threads):
+        from rpgt.gui import pages_games
         from rpgt.gui import pages_projects
         from rpgt.gui import pages_providers
         from rpgt.gui import pages_settings
@@ -191,7 +173,8 @@ class App:
         self._build_review(self.review_host)
         self.xunity = pages_xunity.XUnityPage(self.stack, self, start_threads)
         self.settings_page = pages_settings.SettingsPage(self.stack, self)
-        self.pages = {"projects": self.projects, "review": self.review_host,
+        self.games_page = pages_games.GamesPage(self.stack, self)
+        self.pages = {"games": self.games_page, "projects": self.projects, "review": self.review_host,
                       "providers": self.providers_page, "xunity": self.xunity,
                       "settings": self.settings_page}
         self.projects.refresh_providers()
@@ -229,6 +212,13 @@ class App:
     def get_project(self):
         return self.project
 
+    def games_touch(self, root, opened=False, **info):
+        """Remember a game folder and update its row; saves only when something changed."""
+        e, changed = library.remember(self.games, root, opened=opened, **info)
+        if changed and self.games_page is not None:
+            self.games_page.refresh()
+        return e
+
     def set_project(self, proj, path):
         self.project, self.project_path = proj, path
         if proj is None:
@@ -257,12 +247,7 @@ class App:
         return save_ui_state(self.ui_state)
 
     def default_provider(self):
-        items = self.provider_items
-        want = self.settings.get("default_provider")
-        for p in items:
-            if p["id"] == want:
-                return p
-        return items[0] if items else None
+        return project_ops.default_provider(self.settings, self.provider_items)
 
     def providers_changed(self):
         if self.projects is not None:
@@ -270,22 +255,7 @@ class App:
 
     def build_cfgs(self, prov):
         """[primary cfg, fallback cfgs...] from config.json + Settings + provider profiles."""
-        base = core.load_config()
-        s = self.settings
-        base.update(target_language=LANG_BY_LABEL.get(s["target_language"], LANG_CHOICES[0])[1],
-                    mode=s["mode"], context_window=s["context_window"],
-                    batch_size=s["batch_size"], context_enabled=s["context_window"] > 0)
-        by_id = {p["id"]: p for p in self.provider_items}
-        order, seen, todo = [], set(), [prov["id"]]
-        while todo:
-            pid = todo.pop(0)
-            if pid in seen or pid not in by_id:
-                continue
-            seen.add(pid)
-            if pid == prov["id"] or by_id[pid].get("enabled", True):
-                order.append(pid)
-            todo.extend(by_id[pid].get("fallback") or [])
-        return [providers.make_cfg(base, by_id[pid]) for pid in order]
+        return project_ops.build_cfgs(self.settings, self.provider_items, prov)
 
     # ------------------------------------------------------------------ threads / queue
     def run_thread(self, fn, *args):

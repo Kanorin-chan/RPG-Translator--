@@ -2,6 +2,47 @@
 
 # eroge-translator — STATUS
 
+> **2026-12-21 new UI (pywebview).** `run-ui.bat` now starts `py -3.14 -m rpgt.web` (needs
+> `py -3.14 -m pip install pywebview`; Edge WebView2). The Tk UI still exists:
+> `run-ui-classic.bat` = `python -m rpgt.gui`. Spec: `docs/superpowers/specs/2026-12-21-ui-revamp-design.md`.
+> State stays in Python; the page only draws it. `rpgt/web/`:
+> `app.py` window + JS bridge · `api.py` bridge class (mixes the `api_*` files) · `api_base.py` shared helpers ·
+> `api_library.py` games list/open/add · `api_project.py` overview, extract, patch, roll back ·
+> `api_review.py` paged Review, Replace all + Undo · `api_providers.py` providers, models, speed test ·
+> `api_mtool.py` MTool translate · `api_unity.py` XUnity install, Lines seen · `api_live.py` live server card ·
+> `livesrv.py` start/stop the XUnity server in-process · `jobs.py` background jobs · `events.py` Python→page events ·
+> `running.py` run lock · `ui/` HTML, CSS, bundled Figtree, `js/` (`shell.js`, `router.js`, `pages/*.js`).
+> `winsize.py` window keeps the UI's 1280:800 shape (snap after a resize, size in ui.json `web_window`);
+> `ui/js/stage.js` scales the page like a picture (CSS transform on `#stage`, letterbox). Drag feel not tried by a person.
+> Supporting modules outside `web/`: `library.py` (games.json), `project_ops.py`, `ui_logic.py`, `ui_state.py` (ui.json), `runlog.py`.
+> **Verified:** unit tests (`tests/test_web_*.py`, `test_livesrv.py`, etc.); browser checks of the pages against the dev stub;
+> real-machine API checks: Review paging on a real project, a kokage game's Lines seen read, live server start/stop.
+> **NOT verified:** no real-game run (extract, translate, patch, roll back, XUnity play) in the new window yet;
+> drag-and-drop of folders/files not tried live; XUnity reload-on-change (a Lines seen edit showing in a running game) not tried.
+> The Tk UI is not deleted: that waits for Kano's yes (Task 16 steps 2-3).
+
+### Parity checklist (anti-goals of the UI-revamp spec; found in `rpgt/web/ui/js`, 2026-12-21)
+
+| Function | Where in the new UI |
+|---|---|
+| Rollback picker | Game Overview > Patch panel > Roll back (asks "Roll back which patch?" when several; `overview.js`) |
+| Coverage report | Game Overview > Extract panel: "Not extracted, will stay Japanese" list + hidden-text note (`overview.js`) |
+| Retranslate selected | Review > select rows > Translate again (`review.js`, also per line in the editor) |
+| Flags | Review: Flag / Unflag (list bar and line editor), Flagged filter tab |
+| Revert line | Review > line editor > Revert (shown for lines edited this session) |
+| Kept reasons | Review: chip on kept/new rows shows `why`; Kept filter tab; Overview "Review N kept" |
+| Replace all + Undo | Review > Replace all and Undo replace (`review.js`); same pair in Unity > Lines seen (`unity.js`) |
+| Play / Set .exe | Library card Play and "Set the .exe Play starts…"; Overview and Unity Play button + same menu item |
+| Games list | Sidebar games list (`shell.js refreshGames`) and Library page (Open, Find folder, Remove, sort) |
+| Provider fallbacks | Providers > Fallbacks tab (add, Up, Down, Remove) |
+| Model list fetch | Providers > Setup > Model field (datalist) + Refresh link |
+| Concurrency test + Apply | Providers > Speed test tab: Run speed test / Stop / "Use N at once" |
+| XUnity install / redo / reconfigure / uninstall | Unity game > Overview: Install, Reinstall, Reconfigure, Uninstall (`unity.js`) |
+| MTool translate + open output folder | MTool page: Choose file, Translate, Translate again, Open output folder (`mtool.js`) |
+| Drag-and-drop of folders and files | Window-wide drop (`shell.js` drop veil, `drop.done`/`drop.error`); Library and MTool pages say "drop anywhere" |
+
+MISSING: none found. Drag-and-drop is present in code but not tried live (see above).
+
 > **2026-10-21 expansion (read this first).** Project is becoming **RPG-Translator**.
 > Spec: `docs/2026-10-21-rpg-translator-expansion.md`. Added since the notes below:
 > `providers.py` + `probe.py` (API styles, fallback, concurrency test) ·
@@ -11,7 +52,74 @@
 > `should_translate` gained `origin="extracted"` + `kind`. Line numbers below are stale.
 > **Real-game verified:** RPG Maker MV extract+patch+rollback; Wolf 3.14 extract from
 > archives; a 16-line live LLM run. **Synthetic only:** RPG Maker XP/VX/VXAce.
-> **Never run in-game:** any patched game. 159 unit tests, stdlib `unittest`.
+> **Never run in-game:** any patched game. 173 unit tests, stdlib `unittest`.
+
+> **2026-11-21 providers: agents + model lists.** Kind `agent` runs a coding-agent CLI
+> headless as the brain; `style` picks it: `claude-code` / `opencode` / `agy`.
+> Same entry point (`providers.chat` → `_agent_once`), so runner, probe, fallback all work.
+> `providers.list_models(p)` fills the Model dropdown (`GET /models`, `opencode models`,
+> `agy models`; Claude Code = static aliases, it has no list command).
+> Agents: empty cwd (`%TEMP%\rpgt-agent`); tools off for claude-code ONLY (opencode/agy
+> keep their own agent prompt + tools). temperature/max_tokens ignored.
+> ⚠ The profile `rpm` field is saved but **nothing reads it** (all kinds, pre-existing).
+> **Which brain did it:** profile labels can lie (the synthesized "Local (from config.json)"
+> can be edited into agy). So `Line.by` = `core.brain_of(cfg)` of the cfg that actually
+> answered (fallbacks included), `"hand"` for Review edits; run log, Projects dropdown,
+> run summary (`summary["by"]`) and `failures.log` (now timestamped) all show it.
+> **Refusals (2026-11-21):** `providers.is_refusal(text, source)` is now check #1 in
+> `core._rejection_reason` → `"refusal"` → one retry → `kept` + flagged. Before this, a
+> refusal on a code-free line passed every check and was saved `ok` (18 in one real agy
+> run, some patched into the game). `runner.flag_refusals(project)` runs on project load
+> and demotes old ones. ⚠ A `kept` line is NOT written by `apply` (translation == source),
+> so a refusal already patched in stays in the game until Roll back → Patch.
+> ⚠ Refusals still do NOT trigger the fallback chain in `runner` (only `chat_with_fallback`,
+> which nothing calls). UI text claims otherwise.
+> **VERIFIED live 2026-11-21:** 3-line `⟦N⟧` batch parsed via all three (2.4s/1.6s/5.5s),
+> codes + ♡ intact; LM Studio model list. **Not yet run on a full project.**
+
+> **2026-12-19 MV/MZ plugin args.** `rpgmmv._PluginInfo.is_text()` separates display text from
+> identifiers: `@type select/combo/file/dir`, undeclared command args, and values equal to the
+> same-named field in the plugin's config (achievement keys) are never extracted, and `apply`
+> ignores them in older projects. `patcher._bad_plugin_lines` verifies plugin lines by play order,
+> not id (ids shift when a message is re-split). Verified by patch + rollback on a copy of a real MZ
+> game's data; not launched. ⚠ `test_probe_kills_slow_level` is flaky (timing).
+> **Same day, MZ gaps closed:** speaker name boxes (101 param 4, `locator["namebox"]`) go through
+> `runner._ensure_names` like `\N<>` tags, now also for lines already `ok`. Struct parameters in
+> plugins.js (`_PluginInfo.nested_text`, ids like `js/plugins.js#3/parameters/list/0/title`) yield
+> fields declared string/multiline_string whose name is in `_SHOWN_FIELDS` (⚠ a naming convention,
+> not proof: ids and titles have the same `@type`). `Reader.coverage()` scans the raw files and logs
+> what Extract missed (MV/MZ only; other engines return None). Extract refuses a patched game
+> (`patcher.is_patched`): it would save our own translation as the source.
+> ⚠ Still not extracted, only reported: string variables (122), script text (355/655), achievement
+> categories (looked up by name from notes).
+
+> **2026-12-19 kept lines say why.** `runner.why(line)` turns `Line.note` + the new `Line.rejected`
+> (the answer that failed) into plain words: Review column `why`, the detail panel, and the run log
+> (`pages_projects.kept_text`). `core.recover()` is `validate_or_recover` plus reason and rejected answer.
+> ⚠ Known false alarms: `is_refusal` misses アダルト/エロ on the source side; one stray ー counts as drift.
+
+> **2026-12-20 thinking is a provider setting.** Profile field `thinking` = off (default) / retries (only
+> lines sent alone: failed check, Re-translate) / all. Up to 2048 thinking tokens on top of `max_tokens`
+> (`providers._set_thinking`). Measured on mero gemma: previously failed lines retried alone, 1/10 accepted
+> without thinking, 8/10 with. In 40-line batches ~1 in 3 came back broken (it keeps drafting in the
+> answer), so "all" caps batches at 5 lines there (`batch_limit`).
+> llama.cpp gets a hard cap (`thinking_budget_tokens`, verified on mero 2026-12-20); other servers only get
+> an effort level, so +8192 room (LM Studio and Anthropic paths: unit-tested only, not run live). Agents:
+> not applicable. Live server: forced off. Shown in `Line.by` as `+think`.
+> UI (2026-12-21): one **Server** dropdown (`providers.SERVERS`: llama.cpp / vLLM, LM Studio, OpenAI-compatible,
+> Anthropic) sets `style` + `thinking_off` together; **Thinking** shows `THINKING_LABELS`. Stored fields unchanged.
+> An empty answer cut by the limit is now an error ("hit the token limit"), not `kept: empty answer`.
+
+> **2026-12-21 Review: Replace all.** `review_page.replace_text` + `ReviewPage.replace_all`: exact text, in
+> ok/edited translations of the lines the filter shows, never inside `core.CODE_RE` codes; also speaker
+> names (`meta["names"]` + `locator["speaker_tr"]`, all scenes). Changed lines become `edited`/`hand`.
+> One level of Undo (cleared on project load). Confirm dialog shows the counts.
+
+> **2026-12-21 Games page (first in the sidebar, so Ctrl+1 = Games now).** `rpgt/library.py` keeps every
+> game folder opened in `%APPDATA%\RPG-Translator\games.json` (engine, translated/total, patched, last
+> opened, exe). `App.games_touch` is the one writer; Projects calls it on open, detect, summary, patch,
+> rollback. Play starts the exe (`library.find_exe`/`best_exe`: Game.exe/GamePro.exe first, helpers
+> skipped; asks when unsure) detached, in the game folder. Not tried on a real game launch.
 
 > **Verified against code: 2026-07-12.** If the code and this doc disagree,
 > **the code is right** — fix this file, then continue.
@@ -45,6 +153,10 @@ non-negotiable; reasoning-on burns 400–2000 tok/line and truncates.
 > `enable_thinking` / `chat_template_kwargs` / `thinking:{...}` / `/no_think` are
 > all ignored. With it off: 328 content tok / 40-40 parsed / 8.4s (~7x). Do not
 > rely on the server flag alone.
+>
+> **2026-12-06:** llama.cpp (mero, a LAN server) is the reverse: ignores
+> `reasoning_effort`, honors `chat_template_kwargs.enable_thinking=false`.
+> Provider strategy `enable_thinking_false` sends it.
 
 **VERIFIED:** preserves `♡ ♥` and RPG-Maker codes (`\N[1] \C[6] \V[3] \. \|`)
 untouched; 0 refusals on explicit content; JA/EN/ZH.
@@ -223,6 +335,13 @@ launched in-game.**
    coverage, referenced by `FallbackFontTextMeshPro` (fills gaps, keeps the game font)
    — **needs Unity 6 to build; NOT DONE.** Overflow is separate: `AutofitText` /
    `EnableUIResizing` are on.
+   **2026-12-06 — runtime fix WORKS on Nekomimi (Unity 6000.0.60f1, IL2CPP):**
+   `plugins/TmpCjkFallback` (BepInEx 6 IL2CPP) calls `TMP_FontAsset.CreateFontAsset(
+   "Microsoft JhengHei", "Regular", 90)` and appends it to every font's fallback table
+   + `TMP_Settings`. No Unity editor, no AssetBundle (stripped in that game anyway).
+   Boxes gone; fallback glyphs look different from the game font (accepted).
+   ⚠ Hand-copied into the game — the installer does not ship or uninstall it yet;
+   no Mono (BepInEx 5) build yet.
 5. **Context v2:** scene-boundary detection to RESET the window; per-session windows
    so concurrent scenes don't interleave the single global one.
 6. **Scene *grouping*** (reorder the flat MTool dict into scene order) — the 90k

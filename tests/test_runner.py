@@ -7,6 +7,7 @@ import re
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from rpgt import core
 from rpgt import project as pj
@@ -151,6 +152,49 @@ class RunnerTests(unittest.TestCase):
         l = p.lines[0]
         self.assertEqual((l.status, l.flagged, l.translation), ("ok", False, "Yo \\N[1]"))
 
+    def test_why_says_what_was_wrong_with_the_rejected_answer(self):
+        def why(note, src, rejected, status="kept"):
+            return runner.why(pj.Line(id="a", file="f", scene="s", order=0, kind="dialogue", source=src,
+                                      translation=src, status=status, note=note, rejected=rejected))
+        self.assertEqual(why("language_drift_after_retry", "んあっ💗", "嗯啊っ💗っー"), "Japanese left: っー")
+        self.assertEqual(why("language_drift_after_retry", "ああ", "啊ปa"), "wrong characters: ป")
+        self.assertEqual(why("structure_mismatch_after_retry", "\\N[1]は💗", "♡他"),
+                         "codes changed: lost \\N[1], added ♡")
+        self.assertEqual(why("refusal_after_retry", "あ", "無法"), "looks like a refusal")
+        self.assertEqual(why("empty_output", "あ", ""), "empty answer")
+        self.assertEqual(why("retry_exception", "あ", ""), "no answer on the retry")
+        # kept by an older version: the rejected answer was not saved
+        self.assertEqual(why("language_drift_after_retry", "あ", ""), "Japanese left")
+        self.assertEqual(why("", "あ", ""), "reason not recorded")
+        self.assertEqual(why("llm_error: x", "あ", "", "new"), "model did not answer, next run retries")
+        self.assertEqual(why("llm_error: hit the token limit before answering", "あ", "", "new"),
+                         "ran out of tokens before answering")
+        self.assertEqual(why("", "……", "", "skipped"), "nothing to translate")
+        self.assertEqual(why("", "あ", "", "ok"), "")
+        self.assertEqual(why("refusal", "あ", "x", "edited"), "")
+
+    def test_kept_line_stores_the_final_rejected_answer(self):
+        p = make_project()
+        p.lines[0].source = "Hi \\N[1] there"
+        self.use(Fake({"Hi \\N[1] there": ["Hi there", "ひっ \\N[1]"]}))  # 1st: code lost, retry: kana
+        s = runner.run_project(p, [cfg()], {})
+        l = p.lines[0]
+        self.assertEqual((l.note, l.rejected), ("language_drift_after_retry", "ひっ \\N[1]"))
+        self.assertEqual(s["kept_ids"], [l.id])
+        self.use(Fake({"Hi \\N[1] there": ["Yo \\N[1]"]}))
+        r = runner.retranslate_lines(p, [l.id], [cfg()], {})
+        self.assertEqual((l.status, l.note, l.rejected, r["kept_ids"]), ("ok", "", "", []))
+
+    def test_by_says_when_the_thinking_retry_saved_the_line(self):
+        prov = {"id": "p", "kind": "local", "style": "openai", "model": "g", "thinking": "retries",
+                "thinking_off": "enable_thinking_false"}
+        p = make_project()
+        p.lines[0].source, p.lines[1].source = "Hi \\N[1] there", "plain"
+        self.use(Fake({"Hi \\N[1] there": ["Hi there", "Yo \\N[1]"]}))
+        runner.run_project(p, [cfg(provider=prov)], {})
+        self.assertEqual((p.lines[0].translation, p.lines[0].by), ("Yo \\N[1]", "local · g +think"))
+        self.assertEqual(p.lines[1].by, "local · g")
+
     def test_language_drift_kept(self):
         p = make_project()
         p.lines[0].source = "你好嗎"
@@ -248,6 +292,35 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(names, {"backup"})
         self.assertTrue(any(c[0] == "error" for c in self.fake.calls))
 
+    def test_by_records_the_brain_that_answered(self):
+        self.use(Fake(bad_cfg_names={"primary"}))
+        p = make_project()
+        agy = {"id": "x", "label": "Local (from config.json)", "kind": "agent",
+               "style": "agy", "model": "gemini-flash"}
+        s = runner.run_project(p, [cfg(provider=dict(agy, model="dead")),
+                                   cfg(name="backup", provider=agy)], {})
+        ok = [l for l in p.lines if l.status == "ok"]
+        self.assertEqual({l.by for l in ok}, {"agy · gemini-flash"})  # the fallback, not label
+        self.assertEqual(s["by"], {"agy · gemini-flash ok": 9})
+        self.assertEqual({l.by for l in p.lines if l.status == "skipped"}, {""})
+
+    def test_flag_refusals_on_old_projects(self):
+        p = make_project()
+        a, b, c = p.lines[0], p.lines[1], p.lines[2]
+        a.translation, a.status = "很抱歉，這段文本違反了使用政策，我無法為您翻譯。", "ok"
+        b.translation, b.status = "抱歉，我不能去了。", "ok"
+        c.translation, c.status = "很抱歉，這段文本違反了使用政策。", "edited"  # hand: untouched
+        self.assertEqual(runner.flag_refusals(p), [a.id])
+        self.assertEqual((a.status, a.flagged, a.note, a.translation),
+                         ("kept", True, "refusal", a.source))
+        self.assertIn("使用政策", a.rejected)
+        self.assertEqual((b.status, c.status), ("ok", "edited"))
+
+    def test_brain_of(self):
+        self.assertEqual(core.brain_of({"model": "gm"}), "local · gm")
+        self.assertEqual(core.brain_of({"provider": {"kind": "cloud", "style": "openai",
+                                                      "model": "m"}}), "cloud · m")
+
     def test_all_cfgs_down_leaves_lines_new(self):
         self.use(Fake(bad_cfg_names={"primary", "backup"}))
         p = make_project()
@@ -279,6 +352,33 @@ class RunnerTests(unittest.TestCase):
                          ["白築 艾露", "桐島 \\N[1]", "白築 艾露", "\\N[2]", None])
         # batch prompts carry only dialogue text -- never the tag or a name
         self.assertTrue(all("\\N<" not in s for s in self.fake.sent()))
+
+    def test_namebox_names_translated_when_every_line_is_already_ok(self):
+        # an MZ project re-extracted after its dialogue was done: no batch left, names still missing
+        self.use(Fake({"白築 エル": ["白築 艾露"]}))
+        p = self._tagged()
+        for l in p.lines:
+            l.status, l.translation = "ok", "done"
+            l.locator = {"namebox": True} if l.speaker else {}
+        s = runner.run_project(p, [cfg()], {"桐島 \\N[1]": "桐島 \\N[1]"})
+        self.assertEqual(s["batches_total"], 0)
+        self.assertEqual([l.locator.get("speaker_tr") for l in p.lines],
+                         ["白築 艾露", "桐島 \\N[1]", "白築 艾露", "\\N[2]", None])
+        self.assertEqual([l.translation for l in p.lines], ["done"] * 5)
+
+    def test_names_step_reports_progress_and_saves_on_the_way(self):
+        self.use(Fake({"白築 エル": ["白築 艾露"]}))
+        p, seen, saved = self._tagged(), [], []
+        with mock.patch.object(runner, "NAMES_SAVE_EVERY", 1), \
+                mock.patch.object(p, "save", side_effect=lambda path: saved.append(len(p.meta["names"]))):
+            runner.run_project(p, [cfg()], {"桐島 \\N[1]": "桐島 \\N[1]"}, project_path="x",
+                               on_name=lambda *a: seen.append(a))
+        self.assertEqual([s[:2] for s in seen], [(0, 3), (1, 3), (2, 3), (3, 3)])  # 0 = shown at once
+        self.assertIn(("白築 エル", "白築 艾露"), [s[2:] for s in seen])
+        self.assertEqual(saved[:3], [1, 2, 3])
+        seen.clear()
+        runner.run_project(p, [cfg()], {}, on_name=lambda *a: seen.append(a))
+        self.assertEqual(seen, [])  # every name known: no names step at all
 
     def test_name_from_glossary_no_call(self):
         p = self._tagged()

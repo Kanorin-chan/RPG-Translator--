@@ -397,20 +397,23 @@ def language_ok(source, translation, cfg):
     if not any(h in tgt for h in _HAN_TARGETS):
         return True  # not a Han-script target -- this check does not apply
 
-    if KANA_RE.search(translation):
-        return False  # untranslated Japanese residue (お金を -> 金錢を)
+    return not foreign_chars(source, translation)
+
+
+def foreign_chars(source, translation):
+    """The characters language_ok() objects to, in order: leftover kana if there is any,
+    otherwise characters of a script neither the target nor the source uses."""
+    kana = KANA_RE.findall(translation)
+    if kana:
+        return kana  # untranslated Japanese residue (お金を -> 金錢を)
 
     # RPG-Maker codes are STRUCTURE, not language -- structure_sig() already
     # guards them. Drop them so a code's insides can't be read as stray letters.
-    rest = CODE_RE.sub("", translation)
+    # A character the source also has (β, an odd symbol, ...) is vouched for; what is
+    # left is a script we never asked for: Thai, Hangul, Cyrillic...
     src_chars = set(source)
-    for ch in rest:
-        if _ALLOWED_RE.match(ch):
-            continue
-        if ch in src_chars:
-            continue  # the source vouches for it (β, an odd symbol, ...)
-        return False  # a script we never asked for: Thai, Hangul, Cyrillic...
-    return True
+    return [ch for ch in CODE_RE.sub("", translation)
+            if not _ALLOWED_RE.match(ch) and ch not in src_chars]
 
 
 # --------------------------------------------------------------------------- #
@@ -682,18 +685,37 @@ def parse_markers(text, n):
 # --------------------------------------------------------------------------- #
 # solo translate + validate/recover
 # --------------------------------------------------------------------------- #
+def solo_cfg(cfg):
+    """cfg for a line sent alone, where a provider set to "retries" thinks."""
+    if not cfg.get("provider"):
+        return cfg
+    from rpgt import providers  # lazy: providers must not import core at load
+    return dict(cfg, provider=providers.for_single(cfg["provider"]))
+
+
 def translate_solo(cfg, glossary, source, temperature, mode=DEFAULT_MODE, context=None):
+    cfg = solo_cfg(cfg)
     msg = build_solo_user_msg(source, glossary, mode, context)
     max_tokens = int(cfg.get("max_tokens_per_entry", 60)) * 4 + 64
     out = call_llm(cfg, msg, temperature, max_tokens, mode)
     return out.strip("\n").strip()
 
 
-def log_failure(source, translation, reason):
+def brain_of(cfg):
+    """Which model answers for this cfg, e.g. 'agy · gemini-3.8-flash-medium'."""
+    prov = cfg.get("provider")
+    if prov:
+        from rpgt import providers  # lazy: providers must not import core at load
+        return providers.describe(prov)
+    return "local · %s" % (cfg.get("model") or "default model")
+
+
+def log_failure(source, translation, reason, by=""):
     try:
         os.makedirs(os.path.dirname(FAILURES_LOG), exist_ok=True)
         with open(FAILURES_LOG, "a", encoding="utf-8") as f:
-            f.write("=== %s ===\n" % reason)
+            f.write("=== %s · %s%s ===\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), reason,
+                                            " (%s)" % by if by else ""))
             f.write("SRC: %r\n" % source)
             f.write("OUT: %r\n\n" % translation)
     except OSError:
@@ -703,10 +725,14 @@ def log_failure(source, translation, reason):
 def _rejection_reason(cfg, source, translation):
     """Why this translation is unacceptable, or None when it is fine.
 
-    Two independent checks, ONE shared retry (see validate_or_recover):
+    Three independent checks, ONE shared retry (see validate_or_recover):
+      refusal   — the model declined; in the target script, so the others pass it.
       structure — hearts + RPG-Maker codes must survive the translation.
       language  — the output must be in the target script and no other; the
                   model code-switches into Thai/Korean and leaves kana behind."""
+    from rpgt import providers  # lazy: providers must not import core at load
+    if providers.is_refusal(translation, source):
+        return "refusal"
     if structure_sig(translation) != structure_sig(source):
         return "structure_mismatch"
     if not language_ok(source, translation, cfg):
@@ -723,21 +749,46 @@ def validate_or_recover(cfg, glossary, source, translation, mode=DEFAULT_MODE, c
 
     On either failure: one solo retry at retry_temperature; if it still fails,
     keep the ORIGINAL source and log."""
+    return recover(cfg, glossary, source, translation, mode, context)[:2]
+
+
+def recover(cfg, glossary, source, translation, mode=DEFAULT_MODE, context=None):
+    """validate_or_recover() that also says why: (text, ok, reason, rejected answer).
+    `reason` is the code written to failures.log; both are "" when ok."""
     if _rejection_reason(cfg, source, translation) is None:
-        return translation, True
+        return translation, True, "", ""
     try:
         retry = translate_solo(
             cfg, glossary, source, float(cfg.get("retry_temperature", 0.2)), mode,
             context
         )
     except Exception as e:  # network/other — keep original, log
-        log_failure(source, "<retry error: %r>" % e, "retry_exception")
-        return source, False
+        log_failure(source, "<retry error: %r>" % e, "retry_exception", brain_of(cfg))
+        return source, False, "retry_exception", translation
     reason = _rejection_reason(cfg, source, retry)
     if reason is None:
-        return retry, True
-    log_failure(source, retry, reason + "_after_retry")
-    return source, False
+        return retry, True, "", ""
+    reason += "_after_retry"
+    log_failure(source, retry, reason, brain_of(cfg))
+    return source, False, reason, retry
+
+
+def translate_text_ex(cfg, glossary, source, mode=None, temperature=None, context=None):
+    """translate_text() that also says why: (text, status, reason, rejected).
+    `reason` is the failures.log code ("" on ok/skip); `rejected` is the answer
+    that was turned down ("" when none)."""
+    mode = get_mode(cfg, mode)
+    if not should_translate(source, mode, origin="live"):
+        return source, "skip", "", ""
+    temp = temperature if temperature is not None else float(cfg.get("temperature", 0.3))
+    try:
+        out = translate_solo(cfg, glossary, source, temp, mode, context)
+    except Exception as e:
+        log_failure(source, "<translate_text error: %r>" % e, "translate_text_exception",
+                    brain_of(cfg))
+        return source, "fail", "translate_text_exception", ""
+    fixed, ok, reason, rejected = recover(cfg, glossary, source, out, mode, context)
+    return fixed, ("ok" if ok else "fail"), reason, rejected
 
 
 def translate_text(cfg, glossary, source, mode=None, temperature=None, context=None):
@@ -752,17 +803,7 @@ def translate_text(cfg, glossary, source, mode=None, temperature=None, context=N
     Returns (text, status) where status is one of:
       "skip" (junk, returned as-is), "ok" (translated & validated),
       "fail" (attempted but fell back to original)."""
-    mode = get_mode(cfg, mode)
-    if not should_translate(source, mode, origin="live"):
-        return source, "skip"
-    temp = temperature if temperature is not None else float(cfg.get("temperature", 0.3))
-    try:
-        out = translate_solo(cfg, glossary, source, temp, mode, context)
-    except Exception as e:
-        log_failure(source, "<translate_text error: %r>" % e, "translate_text_exception")
-        return source, "fail"
-    fixed, ok = validate_or_recover(cfg, glossary, source, out, mode, context)
-    return fixed, ("ok" if ok else "fail")
+    return translate_text_ex(cfg, glossary, source, mode, temperature, context)[:2]
 
 
 # --------------------------------------------------------------------------- #

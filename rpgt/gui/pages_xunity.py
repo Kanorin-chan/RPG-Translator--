@@ -5,21 +5,21 @@ Two sub-tabs: Offline (MTool export -> translate.run_translation on a worker
 thread) and XUnity (live server start/stop, game detect, install wizard). No
 translation logic here; workers hand results back via app.post() (queue)."""
 import os
-import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from rpgt import core
+from rpgt import core, paths
+from rpgt.ui_logic import done_text
 from rpgt.unity import install_game
 from rpgt.mtool import translate
+from rpgt.web.events import EventBus
+from rpgt.web.livesrv import LiveServer
 from rpgt.gui.app_common import (LANG_BY_LABEL, LANG_CHOICES, LogText, dropped_path,
                         fmt_eta, oneline, register_drop_tree)
 
-from rpgt import paths
-_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class XUnityPage(ttk.Frame):
@@ -35,7 +35,6 @@ class XUnityPage(ttk.Frame):
         self.translate_t0 = 0.0
         self.translate_out_path = None
         # xunity-tab state
-        self.server_proc = None
         self.server_up = False
         self.game_root = None
         self.game_detect = None
@@ -44,6 +43,11 @@ class XUnityPage(ttk.Frame):
         self.host = cfg.get("xunity_host", "127.0.0.1")
         self.port = int(cfg.get("xunity_port", 4404))
         self._feed_buf = []
+        self.live = LiveServer(
+            EventBus(), lambda: (app.default_provider() or {}).get("id"),
+            self.host, self.port,
+            on_log=lambda t: app.post("x_serverlog", t),
+            on_exit=lambda code: app.post("x_serverexit", code))
 
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
@@ -266,58 +270,32 @@ class XUnityPage(ttk.Frame):
         path = self.translate_out_path
         if path and os.path.exists(path):
             try:
-                os.startfile(os.path.dirname(os.path.abspath(path)))
+                paths.open_path(os.path.dirname(os.path.abspath(path)))
             except Exception as e:
                 self.app.set_status("could not open folder: %r" % e)
 
     # ---------------------------------------------------------------- server
     def _start_server(self):
-        if self.server_proc is not None and self.server_proc.poll() is None:
+        st = self.live.start()
+        if st.get("error"):
+            self._xlog(st["error"])
             return
-        env = dict(os.environ)
-        env["PYTHONUTF8"] = "1"
-        try:
-            self.server_proc = subprocess.Popen(
-                [sys.executable, "-m", "rpgt.unity.server"], cwd=paths.ROOT, env=env,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                encoding="utf-8", errors="replace", bufsize=1,
-                creationflags=_CREATE_NO_WINDOW)
-        except Exception as e:
-            self._xlog("Failed to start server: %r" % e)
+        if st.get("external"):
+            self._xlog("A server is already answering on :%d (not started here)." % self.port)
             return
         self._xlog("Starting server (PYTHONUTF8=1)…")
         self.x_srv_start.config(state="disabled")
         self.x_srv_stop.config(state="normal")
-        threading.Thread(target=self._server_reader, args=(self.server_proc,),
-                         daemon=True).start()
-
-    def _server_reader(self, proc):
-        try:
-            for line in proc.stdout:
-                self.app.post("x_serverlog", line.rstrip("\n"))
-        except Exception as e:
-            self.app.post("x_serverlog", "[reader error: %r]" % e)
-        self.app.post("x_serverexit", proc.poll())
 
     def _stop_server(self):
-        proc = self.server_proc
-        if proc is None or proc.poll() is not None:
+        st = self.live.status()
+        if not st["running"]:
+            return
+        if st["external"]:
+            self._xlog("The server on :%d is not ours; it was not stopped." % self.port)
             return
         self._xlog("Stopping server…")
-        try:
-            proc.terminate()
-        except Exception as e:
-            self._xlog("terminate failed: %r" % e)
-        threading.Thread(target=self._ensure_killed, args=(proc,), daemon=True).start()
-
-    def _ensure_killed(self, proc):
-        try:
-            proc.wait(timeout=4)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        threading.Thread(target=self.live.stop, daemon=True).start()
 
     # ---------------------------------------------------------------- game / install
     def _browse_game(self):
@@ -401,14 +379,14 @@ class XUnityPage(ttk.Frame):
     # ---------------------------------------------------------------- health
     def _health_loop(self):
         while not self._stop_health.is_set():
-            up, _ = install_game.probe_health(self.host, self.port, timeout=1.0)
+            up = self.live.health(1.0)
             self.app.post("health", up)
             self._stop_health.wait(2.0)
 
     def _refresh_health_once(self):
         threading.Thread(
             target=lambda: self.app.post(
-                "health", install_game.probe_health(self.host, self.port, 1.0)[0]),
+                "health", self.live.health(1.0)),
             daemon=True).start()
 
     # ---------------------------------------------------------------- queue handlers
@@ -439,15 +417,11 @@ class XUnityPage(ttk.Frame):
         self.t_open_btn.config(state="normal")
         name = os.path.basename(summary.get("out_path", ""))
         if summary.get("stopped"):
-            self.t_prog_var.set("STOPPED after %d/%d batches · %d failures — progress saved"
-                                % (summary["batches_done"], summary["total_batches"],
-                                   summary["failures"]))
+            self.t_prog_var.set(done_text("mtool", summary))
             self.app.set_status("stopped — partial output saved (%s)" % name)
         else:
             self.t_prog.config(value=self.t_prog.cget("maximum"))
-            self.t_prog_var.set("done · %d batches · %d failures · %.1fs"
-                                % (summary["total_batches"], summary["failures"],
-                                   summary["elapsed"]))
+            self.t_prog_var.set(done_text("mtool", summary))
             self.app.set_status("Wrote %s — import into MTool" % name)
 
     def _on_t_error(self, err):
@@ -458,7 +432,6 @@ class XUnityPage(ttk.Frame):
         self.app.set_status("translate error: %s" % err)
 
     def _on_server_exit(self, code):
-        self.server_proc = None
         self.server_up = False
         self._xlog("[server process exited: %s]" % code)
         self.x_srv_start.config(state="normal")
@@ -480,7 +453,7 @@ class XUnityPage(ttk.Frame):
         else:
             self.app.status_server_var.set("XUnity server: stopped")
             self.x_srv_status.set("stopped")
-            if self.server_proc is None or self.server_proc.poll() is not None:
+            if not self.live.status()["running"]:
                 self.x_srv_start.config(state="normal")
                 self.x_srv_stop.config(state="disabled")
 
@@ -490,11 +463,6 @@ class XUnityPage(ttk.Frame):
     # ---------------------------------------------------------------- shutdown
     def shutdown(self):
         self._stop_health.set()
-        proc = self.server_proc
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+        self.live.stop()
         if self.translate_stop is not None:
             self.translate_stop.set()

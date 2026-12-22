@@ -13,7 +13,10 @@ import tempfile
 import time
 import unittest
 from unittest import mock
-import tkinter as tk
+try:
+    import tkinter as tk
+except ImportError as _e:   # e.g. a Linux box without python3-tk
+    raise unittest.SkipTest("tkinter not installed: %r" % _e)
 from tkinter import ttk
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -154,6 +157,66 @@ class UIBuildTest(AppCase):
         self.root = _root()
 
 
+class GamesPageTest(AppCase):
+    def _game(self, name="g1", exe=("Game.exe",)):
+        root = os.path.join(self.tmp, name)
+        os.makedirs(root)
+        for e in exe:
+            open(os.path.join(root, e), "wb").close()
+        return root
+
+    def test_opening_a_game_remembers_it_and_the_list_opens_it_again(self):
+        g = self._game()
+        with mock.patch.object(self.app, "run_thread"):
+            self.app.projects.open_game(g)
+        self.app.projects._on_detect(os.path.normpath(g), None, "", None, None, False)  # detection done
+        gp = self.app.games_page
+        self.assertEqual([e["root"] for e in self.app.games], [os.path.normpath(g)])
+        self.assertEqual(len(gp.tree.get_children()), 1)
+        self.app.show_page("games")
+        gp.tree.selection_set(gp.tree.get_children()[0])
+        with mock.patch.object(self.app.projects, "open_game") as og:
+            gp.open_selected()
+        og.assert_called_once_with(os.path.normpath(g))
+        self.assertEqual(self.app._cur_page, "projects")
+
+    def test_play_guesses_the_exe_and_remembers_it(self):
+        g = self._game(exe=("Game.exe", "notification_helper.exe"))
+        self.app.games_touch(g)
+        gp = self.app.games_page
+        gp.tree.selection_set(gp.tree.get_children()[0])
+        from rpgt import library
+        with mock.patch.object(library.subprocess, "Popen") as po:
+            gp.play_selected()
+        self.assertEqual(po.call_args[0][0], [os.path.join(os.path.normpath(g), "Game.exe")])
+        self.assertEqual(self.app.games[0]["exe"], "Game.exe")
+        self.assertEqual(library.load()[0]["exe"], "Game.exe")  # saved
+
+    def test_play_asks_when_it_cannot_tell(self):
+        g = self._game(exe=("alpha.exe", "beta.exe"))
+        self.app.games_touch(g)
+        gp = self.app.games_page
+        gp.tree.selection_set(gp.tree.get_children()[0])
+        from rpgt import library
+        pick = os.path.join(os.path.normpath(g), "beta.exe")
+        with mock.patch.object(library.subprocess, "Popen") as po, \
+                mock.patch("rpgt.gui.pages_games.filedialog.askopenfilename", return_value=pick) as ask:
+            gp.play_selected()
+        ask.assert_called_once()
+        self.assertEqual(self.app.games[0]["exe"], "beta.exe")
+        self.assertEqual(po.call_args[1]["cwd"], os.path.normpath(g))
+
+    def test_remove_forgets_only(self):
+        g = self._game()
+        self.app.games_touch(g)
+        gp = self.app.games_page
+        gp.tree.selection_set(gp.tree.get_children()[0])
+        with mock.patch("rpgt.gui.pages_games.messagebox.askyesno", return_value=True):
+            gp.remove_selected()
+        self.assertEqual(self.app.games, [])
+        self.assertTrue(os.path.isfile(os.path.join(g, "Game.exe")))
+
+
 class ProvidersPageTest(AppCase):
     def test_add_duplicate_delete_save_apply(self):
         from rpgt import providers
@@ -163,39 +226,112 @@ class ProvidersPageTest(AppCase):
         self.assertEqual(len(pg.items), n0 + 1)
         pg.v["label"].set("Cloud A")
         pg.v["api_key"].set("sk-secret-123456789")
+        self.assertEqual(pg.v["thinking"].get(), "off")
+        pg.v["thinking"].set("retries")
+        for kind, word in (("local", "Thinking:"), ("cloud", "third party"), ("agent", "third party")):
+            pg.v["kind"].set(kind)
+            pg._apply_kind_ui()
+            self.assertIn(word, pg.v_note.get())
+        pg.v["kind"].set("cloud")
+        pg._apply_kind_ui()
         pg._dup()
         self.assertEqual(len(pg.items), n0 + 2)
         self.assertEqual(len({p["id"] for p in pg.items}), n0 + 2)
         self.assertTrue(pg._save())
         saved = providers.load_providers()
         self.assertEqual(len(saved), n0 + 2)
+        self.assertEqual([p["thinking"] for p in saved if p["label"].startswith("Cloud A")], ["retries"] * 2)
         self.assertEqual(pg.key_entry.cget("show"), "•")      # masked by default
         pg.v_show.set(True)
         pg._toggle_key()
         self.assertEqual(pg.key_entry.cget("show"), "")
-        # probe result -> Apply safe value stores concurrency in the profile
+        # probe result -> Apply stores the recommended concurrency in the profile
         pg._probe_pid = pg.items[pg.cur]["id"]
-        pg._on_probe_done({"levels": [], "fastest": 8, "safe": 4, "stopped_because": "x"})
+        pg._on_probe_done({"levels": [], "best": 4, "stopped_because": "x"})
         self.assertEqual(str(pg.apply_btn.cget("state")), "normal")
+        self.assertEqual(pg.apply_btn.cget("text"), "Apply N=4")
+        self.assertIn("Recommended: N=4", pg.probe_var.get())
         with mock.patch.object(self.app, "run_thread"):
-            pg._apply_safe()
+            pg._apply_best()
         self.assertEqual(providers.load_providers()[pg.cur]["concurrency"], 4)
         with mock.patch("rpgt.gui.pages_providers.messagebox.askyesno", return_value=True):
             pg._delete()
         self.assertEqual(len(pg.items), n0 + 1)
 
+    def test_server_and_thinking_in_plain_words(self):
+        from rpgt import providers
+        pg = self.app.providers_page
+        pg.items.append(providers.new_provider(id="m", label="mero", kind="local", style="openai",
+                                               base_url="http://h:8000/v1", thinking_off="enable_thinking_false"))
+        with mock.patch.object(self.app, "run_thread"):
+            pg._refresh_tree()
+            pg._select_index(len(pg.items) - 1)
+            self.assertEqual((pg.v_server.get(), pg.v_think.get()), ("llama.cpp / vLLM", "Off"))
+            self.assertEqual(list(pg.style_cb.cget("values")), [s[0] for s in providers.SERVERS])
+            pg.v_server.set("LM Studio")
+            pg._on_server()
+        self.assertEqual((pg.v["style"].get(), pg.v["thinking_off"].get()), ("openai", "reasoning_effort_none"))
+        pg.v_server.set("Anthropic")
+        with mock.patch.object(self.app, "run_thread"):
+            pg._on_server()
+        self.assertEqual(pg.v["style"].get(), "anthropic")
+        pg.v_think.set("Retries only")
+        pg._on_think()
+        pg._commit_form()
+        self.assertEqual((pg.items[-1]["style"], pg.items[-1]["thinking"]), ("anthropic", "retries"))
+        self.assertNotIn("via", str([w.cget("text") for w in pg.level_cb.master.winfo_children()
+                                     if isinstance(w, ttk.Label)]))
+        self.assertIn("Server", pg.v_note.get())
+
+    def test_agent_kind_and_model_list(self):
+        pg = self.app.providers_page
+        pg._add()
+        pg.v["kind"].set("agent")
+        with mock.patch.object(self.app, "run_thread"):
+            pg._on_kind()
+        self.assertEqual(pg.v["style"].get(), "claude-code")
+        self.assertEqual(pg.v_server.get(), "claude-code")
+        self.assertEqual(str(pg.level_cb.cget("state")), "disabled")
+        self.assertEqual(pg.v_url_lbl.get(), "Command")
+        self.assertEqual(str(pg.url_entry.cget("textvariable")), str(pg.v["command"]))
+        self.assertEqual(str(pg.key_entry.cget("state")), "disabled")
+        key = pg._fetch_key()
+        pg._on_models(key, ["sonnet", "haiku"], "")
+        self.assertEqual(list(pg.model_cb.cget("values")), ["sonnet", "haiku"])
+        self.assertEqual(pg.v_models_n.get(), "2 models")
+        pg.v["command"].set(r"C:\tools\claude.cmd")
+        pg._commit_form()
+        self.assertEqual(pg.items[pg.cur]["command"], r"C:\tools\claude.cmd")
+        pg.v["kind"].set("cloud")
+        with mock.patch.object(self.app, "run_thread"):
+            pg._on_kind()
+        self.assertEqual(pg.v["style"].get(), "openai")
+        self.assertEqual(pg.v_server.get(), "OpenAI-compatible")
+        self.assertEqual(str(pg.url_entry.cget("textvariable")), str(pg.v["base_url"]))
+
     def test_probe_table_fills_from_levels(self):
         pg = self.app.providers_page
         pg._on_level({"n": 2, "ok": 3, "errors": 0, "rate_limited": 1,
-                      "lines_per_sec": 4.5, "p50": 1.0, "p95": 2.25})
+                      "lines_per_sec": 4.5, "median": 1.0, "slowest": 2.25,
+                      "killed": True, "verdict": "killed", "why": "429"})
         row = pg.ptree.item(pg.ptree.get_children()[0], "values")
-        self.assertEqual([str(v) for v in row], ["2", "3", "0", "1", "4.50", "2.25"])
+        self.assertEqual([str(v) for v in row], ["2", "3", "0", "1", "4.50", "1.00", "killed"])
+        pg._on_probe_done({"levels": [], "best": 0, "stopped_because": "level 1 failed: x"})
+        self.assertEqual(str(pg.apply_btn.cget("state")), "disabled")
+        self.assertEqual(pg.apply_btn.cget("text"), "Apply")
 
     def test_unreachable_provider_test_fails_gracefully(self):
         pg = self.app.providers_page
         pg.v["base_url"].set("http://127.0.0.1:9")   # nothing listens
         pg._test()
         self.assertTrue(self.pump(lambda: pg.test_var.get().startswith("Failed")))
+
+
+class XUnityServerTest(AppCase):
+    def test_server_starts_with_default_provider(self):
+        argv = self.app.xunity.live.server_argv()
+        self.assertEqual(argv[1:3], ["-m", "rpgt.unity.server"])
+        self.assertEqual(argv[-2:], ["--provider", self.app.default_provider()["id"]])
 
 
 class ProjectsFlowTest(AppCase):

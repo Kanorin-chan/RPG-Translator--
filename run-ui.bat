@@ -1,12 +1,12 @@
 @echo off
-rem --- RPG-Translator : control UI ---------------------------------
+rem --- RPG-Translator : web UI (classic Tk UI: run-ui-classic.bat) ---------------------------------
 rem Double-click to start. Finds Python, checks it, then launches.
 setlocal
 cd /d "%~dp0"
 set "PYTHONUTF8=1"
 
 set "PY="
-where py >nul 2>nul && set "PY=py -3"
+where py >nul 2>nul && set "PY=py -3.14"
 if not defined PY where python >nul 2>nul && set "PY=python"
 if not defined PY (
   echo [x] Python was not found.
@@ -17,14 +17,14 @@ if not defined PY (
   exit /b 1
 )
 
-%PY% check_env.py
+%PY% check_env.py --web
 if errorlevel 1 (
   echo.
   pause
   exit /b 1
 )
 
-%PY% -m rpgt
+%PY% -m rpgt.web
 if errorlevel 1 (
   echo.
   echo [!] The program exited with an error. Read the message above.

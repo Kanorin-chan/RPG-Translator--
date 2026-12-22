@@ -58,16 +58,18 @@ means it agreed with itself.
 - **Stack:** Python 3, stdlib only + `tkinterdnd2` (UI). No venv, no packaging.
 - **Always run with `PYTHONUTF8=1`.** CJK breaks otherwise. Never hand-test CJK
   through curl-from-Git-Bash — it mangles the argv.
-- **Layout (2026-10-21):** all code is the `rpgt/` package (`core`, `providers`, `runner`, `patcher`, `readers/`, `gui/`, `unity/`, `mtool/`); tests in `tests/`. Older docs and STATUS.md name flat files such as `core.py`, `server.py`, `ui.py`: add `rpgt/`, `rpgt/unity/`, `rpgt/gui/app.py` in front.
-- **Run it:** `run-ui.bat` = `python -m rpgt` (control UI) · `run-server.bat` = `python -m rpgt.unity.server` (live server only).
+- **Layout (2026-10-21):** all code is the `rpgt/` package (`core`, `providers`, `runner`, `patcher`, `library`, `project_ops`, `ui_logic`, `ui_state`, `runlog`, `readers/`, `web/` (new pywebview UI), `gui/` (classic Tk UI), `unity/`, `mtool/`); tests in `tests/`. Older docs and STATUS.md name flat files such as `core.py`, `server.py`, `ui.py`: add `rpgt/`, `rpgt/unity/`, `rpgt/gui/app.py` in front.
+- **Run it:** `run-ui.bat` = `py -3.14 -m rpgt.web` (new UI) · `run-ui-classic.bat` = `python -m rpgt.gui` (old Tk UI) · `run-server.bat` = `python -m rpgt.unity.server` (live server only).
 - **The brain is external:** local LLM at `http://127.0.0.1:8123/v1/chat/completions`,
-  model `gemma4-12b-qat-uncensored-hauhaucs-balanced`, **thinking disabled
-  server-side** (non-negotiable — reasoning-on burns 400–2000 tok/line and
-  truncates). **It is often down.** Handle that, don't assume it.
+  model `gemma4-12b-qat-uncensored-hauhaucs-balanced`, **thinking off by default**
+  (without extra room it eats the whole `max_tokens` and the answer comes back empty).
+  Kano can turn it on per provider (profile field `thinking`, 2026-12-20); only
+  `providers._set_thinking` may do that, because it also adds the room. The live
+  server always runs with it off. **It is often down.** Handle that, don't assume it.
 - **Tests:** almost none. The one suite is `test_language_ok.py`
   (`PYTHONUTF8=1 python -m unittest tests.test_language_ok`, stdlib `unittest`, no LLM needed —
   it tests a pure function against real captured drift pairs). No runner.
-- **Git:** not a repo. There is no undo. Back up before destructive edits.
+- **Git:** a repo (branch `main`, author Kanorin). Commit only when Kano asks.
 
 ### The thing that will bite you: the two paths have DIFFERENT skip policies
 

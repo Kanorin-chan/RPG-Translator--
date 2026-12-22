@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from rpgt.gui.app_common import LANG_CHOICES, autowrap
+from rpgt.ui_state import CHOICES, INT_RANGES
 
 
 class SettingsPage(ttk.Frame):
@@ -28,11 +29,13 @@ class SettingsPage(ttk.Frame):
             values=[c[0] for c in LANG_CHOICES]))
         self._row(run, 1, "Mode", ttk.Combobox(
             run, textvariable=self.v_mode, state="readonly", width=24,
-            values=("dynamic", "strict_ja")))
+            values=CHOICES["mode"]))
         self._row(run, 2, "Context window (lines)", ttk.Spinbox(
-            run, from_=0, to=50, width=8, textvariable=self.v_ctx))
+            run, from_=INT_RANGES["context_window"][0], to=INT_RANGES["context_window"][1], width=8,
+            textvariable=self.v_ctx))
         self._row(run, 3, "Batch size (lines)", ttk.Spinbox(
-            run, from_=1, to=200, width=8, textvariable=self.v_batch))
+            run, from_=INT_RANGES["batch_size"][0], to=INT_RANGES["batch_size"][1], width=8,
+            textvariable=self.v_batch))
         autowrap(ttk.Label(run, text="dynamic: normalise any source to the target. strict_ja: "
                            "Japanese only. Context = previous lines sent as reference.",
                            style="Muted.TLabel", justify="left")).grid(
@@ -43,7 +46,7 @@ class SettingsPage(ttk.Frame):
         self.v_theme = tk.StringVar(value=s["theme"])
         self._row(look, 0, "Theme", ttk.Combobox(
             look, textvariable=self.v_theme, state="readonly", width=24,
-            values=("dark", "light")))
+            values=CHOICES["theme"]))
         ttk.Label(look, text="Takes effect after restarting the program.",
                   style="Muted.TLabel").grid(row=0, column=2, sticky="w", padx=10)
 
@@ -94,8 +97,8 @@ class SettingsPage(ttk.Frame):
         s = self.app.settings
         s["target_language"] = self.v_lang.get()
         s["mode"] = self.v_mode.get()
-        s["context_window"] = self._int(self.v_ctx, 4, 0, 50)
-        s["batch_size"] = self._int(self.v_batch, 40, 1, 200)
+        s["context_window"] = self._int(self.v_ctx, 4, *INT_RANGES["context_window"])
+        s["batch_size"] = self._int(self.v_batch, 40, *INT_RANGES["batch_size"])
         s["theme"] = self.v_theme.get()
         s["projects_dir"] = self.v_proj.get().strip()
         s["backups_dir"] = self.v_back.get().strip()

@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Synthetic MV project only -- no real game was available. Run: PYTHONUTF8=1 python test_patcher.py"""
 
+import importlib.util
 import json
 import os
 import shutil
@@ -11,7 +12,7 @@ from unittest import mock
 
 from rpgt import patcher
 from rpgt.readers import rpgmmv
-from test_rpgmmv import build
+from test_rpgmmv import build, cmd, dump, jload, msg
 
 R = rpgmmv.Reader()
 
@@ -66,6 +67,34 @@ class TestPatcher(unittest.TestCase):
         self.assertIn("Hello\nHow are you?\nFine?", srcs)
         self.assertEqual(len(srcs), len(self.lines) - 1)  # translated plugin line no longer CJK
         self.assertEqual(len(patcher.list_backups(self.root)), 1)
+
+    @unittest.skipUnless(importlib.util.find_spec("tkinter"), "tkinter not installed")
+    def test_extract_worker_posts_the_patched_error(self):
+        from rpgt.gui import pages_projects as pp
+        page = mock.Mock()
+        out = os.path.join(self.tmp, "proj", "project.json")
+        self.patch()
+        pp.ProjectsPage._extract_worker(page, rpgmmv.Reader, self.root, out, None)
+        self.assertEqual([c.args[0] for c in page.app.post.call_args_list], ["p_error"])
+        self.assertIn("patched", page.app.post.call_args.args[1])
+        self.assertFalse(os.path.exists(out))
+
+    @unittest.skipUnless(importlib.util.find_spec("tkinter"), "tkinter not installed")
+    def test_names_progress_replaces_starting(self):
+        from rpgt.gui import pages_projects as pp
+        page = mock.Mock(t0=0)
+        pp.ProjectsPage._on_names(page, 12, 76, "リコ", "莉可")
+        page.prog.config.assert_called_with(maximum=76, value=12)
+        text = page.v_prog.set.call_args.args[0]
+        self.assertIn("speaker names 12/76", text)
+        self.assertIn("リコ → 莉可", text)
+
+    def test_is_patched(self):
+        self.assertFalse(patcher.is_patched(self.root))
+        m = self.patch()
+        self.assertTrue(patcher.is_patched(self.root))
+        patcher.rollback(self.root, m)
+        self.assertFalse(patcher.is_patched(self.root))
 
     def test_rollback_byte_identical(self):
         m = self.patch()
@@ -149,6 +178,80 @@ class TestPatcher(unittest.TestCase):
             l.translation = ""
         self.assertEqual(self.patch()["files"], [])
         self.assertEqual(snapshot(self.root), self.before)
+
+
+class TestPluginArgsAfterResplit(unittest.TestCase):
+    """A message that gains a line shifts every later command index, so plugin-arg ids move."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = build(os.path.join(self.tmp, "g"), mz=True)
+        p = os.path.join(self.root, "data", "CommonEvents.json")
+        d = jload(p)
+        d[1]["list"] = (msg(["一"], "") + [cmd(357, "P", "c", "", {"text": t}) for t in ("甲", "乙", "丙")]
+                        + [cmd(0)])
+        dump(p, d, "lines")
+        self.lines = R.extract(self.root)
+        self.by = {l.source: l for l in self.lines}
+        self.by["一"].translation = "壱\n弐"          # +1 command: 甲's new id is 乙's old id
+        self.by["甲"].translation = "子"
+        self.by["乙"].translation = "plain"           # no CJK: vanishes from the re-extract
+        self.by["丙"].translation = "寅"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_shifted_ids_verify(self):
+        self.assertEqual(patcher.patch_game(self.root, R, self.lines)["status"], "applied")
+        c = jload(os.path.join(self.root, "data", "CommonEvents.json"))[1]["list"]
+        self.assertEqual([x["parameters"][3]["text"] for x in c if x["code"] == 357], ["子", "plain", "寅"])
+
+    def test_wrong_speaker_name_aborts(self):
+        class Bad(rpgmmv.Reader):
+            def apply(self, root, out_root, lines):
+                w = super().apply(root, out_root, lines)
+                p = os.path.join(out_root, "data", "CommonEvents.json")
+                d = jload(p)
+                d[1]["list"][0]["parameters"][4] = "誤"
+                dump(p, d, "lines")
+                return w
+        p = os.path.join(self.root, "data", "CommonEvents.json")
+        d = jload(p)
+        d[1]["list"][0]["parameters"][4] = "ナレ"
+        dump(p, d, "lines")
+        ls = R.extract(self.root)
+        next(l for l in ls if l.source == "一").locator["speaker_tr"] = "旁白"
+        with self.assertRaises(patcher.PatchAborted):
+            patcher.patch_game(self.root, Bad(), ls)
+        self.assertEqual(patcher.patch_game(self.root, R, ls)["status"], "applied")
+
+    def test_wrong_plugin_value_still_aborts(self):
+        class Bad(rpgmmv.Reader):
+            def apply(self, root, out_root, lines):
+                w = super().apply(root, out_root, lines)
+                p = os.path.join(out_root, "data", "CommonEvents.json")
+                d = jload(p)
+                d[1]["list"][-2]["parameters"][3]["text"] = "誤"
+                dump(p, d, "lines")
+                return w
+        before = snapshot(self.root)
+        with self.assertRaises(patcher.PatchAborted):
+            patcher.patch_game(self.root, Bad(), self.lines)
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_untranslated_plugin_line_lost_aborts(self):
+        self.by["丙"].translation = ""
+
+        class Bad(rpgmmv.Reader):
+            def apply(self, root, out_root, lines):
+                w = super().apply(root, out_root, lines)
+                p = os.path.join(out_root, "data", "CommonEvents.json")
+                d = jload(p)
+                d[1]["list"][-2]["parameters"][3]["text"] = "gone"
+                dump(p, d, "lines")
+                return w
+        with self.assertRaises(patcher.PatchAborted):
+            patcher.patch_game(self.root, Bad(), self.lines)
 
 
 class NewFileReader:

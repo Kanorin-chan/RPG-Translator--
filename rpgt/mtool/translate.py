@@ -266,6 +266,9 @@ def run_translation(in_path, out_path, cfg, glossary, mode,
     src, out, todo, total_translatable = plan_translation(in_path, out_path, cfg, mode)
 
     batch_size = int(cfg.get("batch_size", 40))
+    if cfg.get("provider"):
+        from rpgt import providers
+        batch_size = providers.batch_limit(cfg["provider"], batch_size)
     mtpe = int(cfg.get("max_tokens_per_entry", 60))
     save_every = int(cfg.get("save_every_batches", 5))
     concurrency = int(cfg.get("concurrency", 1) or 1)

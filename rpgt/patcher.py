@@ -108,30 +108,49 @@ def _shadow(root, stage, shadow, skip_abs):
             shutil.copyfile(s, d)
 
 
+def _bad_plugin_lines(old, new, lines):
+    """Ids of plugin lines that did not survive. Compared per file in play order, not by id: a
+    message re-split into more lines shifts the command indices that ids are made of."""
+    tr = {l.id: l.translation for l in lines if l.kind == "plugin" and l.translation}
+    got = {}
+    for l in new:
+        if l.kind == "plugin":
+            got.setdefault(l.file, []).append(l.source)
+    bad, at = [], {}
+    for l in old:
+        if l.kind != "plugin":
+            continue
+        want, i, now = tr.get(l.id, l.source), at.get(l.file, 0), got.get(l.file, [])
+        if i < len(now) and now[i] == want:
+            at[l.file] = i + 1
+        elif want == l.source:
+            bad.append(l.id)  # untouched text must still be there; a translated one may vanish
+    extra = [f for f, now in got.items() if at.get(f, 0) != len(now)]
+    return bad + ["%s (unexpected plugin text: %r)" % (f, got[f][at.get(f, 0)]) for f in extra]
+
+
 def _verify(root, reader, lines, stage, skip_abs, on_log):
     shadow = _mkdtemp(root, ".rpgt_verify_")
     try:
         _shadow(root, stage, shadow, skip_abs)
         old = reader.extract(root)
         new = reader.extract(shadow)
-        # plugin-kind lines are checked by id: translated ones may stop matching the
-        # reader's CJK filter and vanish from the re-extract, which is fine
+        # plugin-kind lines are checked apart (_bad_plugin_lines): translated ones may stop
+        # matching the reader's CJK filter and vanish from the re-extract, which is fine
         old_p = [l for l in old if l.kind != "plugin"]
         new_p = [l for l in new if l.kind != "plugin"]
         if len(old_p) != len(new_p):
             raise PatchAborted("verify: %d lines before, %d after patch" % (len(old_p), len(new_p)))
         pos = {l.id: i for i, l in enumerate(old_p)}
-        new_id = {l.id: l for l in new if l.kind == "plugin"}
-        bad = []
+        bad = _bad_plugin_lines(old, new, lines)
         for l in lines:
-            if not l.translation:
-                continue
-            if l.kind == "plugin":
-                got = new_id.get(l.id)
-                if got is not None and got.source != l.translation:
-                    bad.append(l.id)
-                continue
             i = pos.get(l.id)
+            name = l.locator.get("speaker_tr")  # set by the runner when the name was translated
+            if name and i is not None and new_p[i].speaker not in (name, l.speaker):
+                bad.append(l.id)
+                continue
+            if not l.translation or l.kind == "plugin":
+                continue
             # ids after a re-split shift, so compare by play-order position
             if i is None or new_p[i].file != l.file or new_p[i].source != l.translation:
                 bad.append(l.id)
@@ -270,6 +289,19 @@ def rollback(root, manifest_or_path, on_log=None, force=False):
         _log(on_log, "restored %s" % f["path"] if f["before"] is not None else "removed %s" % f["path"])
     _prune_dirs(root, m.get("new_dirs", []))
     return [f["path"] for f in todo]
+
+
+def is_patched(root, backup_dir=None):
+    """True while the game still holds files written by a patch (not rolled back)."""
+    root = os.path.abspath(root)
+    for m in list_backups(root, backup_dir):
+        if m.get("status") != "applied":
+            continue
+        for f in m["files"]:
+            dst = _path(root, f["path"])
+            if f["after"] and f["after"] != f["before"] and os.path.isfile(dst) and sha256(dst) == f["after"]:
+                return True
+    return False
 
 
 def list_backups(root, backup_dir=None):

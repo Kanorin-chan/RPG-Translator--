@@ -2,7 +2,6 @@
 """Providers page: profiles (local/cloud), connection test, concurrency probe.
 Keys are masked in the UI and never logged. Storage: providers.save_providers."""
 import copy
-import re
 import threading
 import time
 import tkinter as tk
@@ -12,11 +11,17 @@ from rpgt import probe
 from rpgt import providers
 from rpgt.gui.app_common import autowrap, make_table
 
-KINDS = ("local", "cloud")
-STYLES = ("openai", "anthropic")
-CLOUD_NOTE = ("Cloud providers may refuse or block explicit text, and send your game "
-              "text to a third party. Using one is your choice and your risk. "
-              "Keys are stored in your user profile, not in the project.")
+FORM_KEYS = ("label", "kind", "style", "base_url", "command", "api_key", "model",
+             "thinking", "thinking_off", "concurrency", "rpm")
+THINK_NOTE = ("Server: the program running the model; it decides how the app switches thinking on and "
+              "off. Thinking: \"Retries only\" thinks when a line failed its check or you press "
+              "Re-translate selected, so normal batches stay fast. \"Every line\" is many times slower. "
+              "The live Unity server never thinks.")
+CLOUD_NOTE = ("Cloud providers and agents may refuse or block explicit text, and send "
+              "your game text to a third party. Using one is your choice and your risk. "
+              "Keys are stored in your user profile, not in the project. Agents "
+              "(Claude Code, opencode, agy) use their own login and run in an empty "
+              "folder; only Claude Code also has its tools switched off.")
 
 
 class ProvidersPage(ttk.Frame):
@@ -29,6 +34,8 @@ class ProvidersPage(ttk.Frame):
         self._probe_stop = None
         self._probe_busy = False
         self._last_probe = None
+        self._models = {}          # fetch key -> model ids (this session only)
+        self._fetching = set()
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
 
@@ -42,7 +49,7 @@ class ProvidersPage(ttk.Frame):
                                        state="readonly", width=34)
         self.default_cb.pack(side="left", padx=(8, 0))
         self.default_cb.bind("<<ComboboxSelected>>", self._on_default)
-        ttk.Label(top, text="Used by the Projects page.", style="Muted.TLabel").pack(
+        ttk.Label(top, text="Used by Projects and the live server.", style="Muted.TLabel").pack(
             side="left", padx=10)
 
         body = ttk.Frame(self)
@@ -76,7 +83,7 @@ class ProvidersPage(ttk.Frame):
 
         self._refresh_tree()
         for k, fn in (("v_test", self._on_test), ("v_level", self._on_level),
-                      ("v_probe_done", self._on_probe_done)):
+                      ("v_probe_done", self._on_probe_done), ("v_models", self._on_models)):
             app.on(k, fn)
         want = app.settings.get("default_provider")
         sel = next((i for i, p in enumerate(self.items) if p["id"] == want), 0)
@@ -88,34 +95,57 @@ class ProvidersPage(ttk.Frame):
         form.grid(row=0, column=0, sticky="ew")
         form.columnconfigure(1, weight=1)
         form.columnconfigure(3, weight=1)
-        self.v = {k: tk.StringVar() for k in
-                  ("label", "kind", "style", "base_url", "api_key", "model",
-                   "thinking_off", "concurrency", "rpm")}
+        self.v = {k: tk.StringVar() for k in FORM_KEYS}
         self.v_enabled = tk.BooleanVar(value=True)
         self.v_show = tk.BooleanVar(value=False)
+        self.v_style_lbl = tk.StringVar(value="Server")
+        self.v_server = tk.StringVar()   # SERVERS name, or the agent CLI for agent kinds
+        self.v_think = tk.StringVar()    # THINKING_LABELS text for v["thinking"]
+        self.v_url_lbl = tk.StringVar(value="Base URL")
+        self.v_models_n = tk.StringVar()
 
         def row(r, text, w, col=0, span=1):
-            ttk.Label(form, text=text).grid(row=r, column=col, sticky="w",
-                                            padx=(0, 8), pady=3)
+            lbl = ttk.Label(form)
+            lbl.config(**({"textvariable": text} if isinstance(text, tk.StringVar)
+                          else {"text": text}))
+            lbl.grid(row=r, column=col, sticky="w", padx=(0, 8), pady=3)
             w.grid(row=r, column=col + 1, columnspan=span, sticky="ew", pady=3,
                    padx=(0, 12 if col == 0 and span == 1 else 0))
 
         row(0, "Name", ttk.Entry(form, textvariable=self.v["label"]), span=3)
-        row(1, "Kind", ttk.Combobox(form, textvariable=self.v["kind"], values=KINDS,
-                                    state="readonly", width=10))
-        row(1, "API style", ttk.Combobox(form, textvariable=self.v["style"],
-                                         values=STYLES, state="readonly", width=12),
-            col=2)
-        row(2, "Base URL", ttk.Entry(form, textvariable=self.v["base_url"]), span=3)
+        kind_cb = ttk.Combobox(form, textvariable=self.v["kind"], values=providers.KINDS,
+                               state="readonly", width=10)
+        kind_cb.bind("<<ComboboxSelected>>", self._on_kind)
+        row(1, "Kind", kind_cb)
+        self.style_cb = ttk.Combobox(form, textvariable=self.v_server,
+                                     values=[s[0] for s in providers.SERVERS], state="readonly",
+                                     width=18)
+        self.style_cb.bind("<<ComboboxSelected>>", self._on_server)
+        row(1, self.v_style_lbl, self.style_cb, col=2)
+        self.url_entry = ttk.Entry(form, textvariable=self.v["base_url"])
+        self.url_entry.bind("<FocusOut>", lambda _e: self._auto_fetch())
+        row(2, self.v_url_lbl, self.url_entry, span=3)
         self.key_entry = ttk.Entry(form, textvariable=self.v["api_key"], show="•")
+        self.key_entry.bind("<FocusOut>", lambda _e: self._auto_fetch())
         row(3, "API key", self.key_entry, span=2)
         ttk.Checkbutton(form, text="Show", variable=self.v_show,
                         command=self._toggle_key).grid(row=3, column=3, sticky="w",
                                                        padx=(8, 0))
-        row(4, "Model", ttk.Entry(form, textvariable=self.v["model"]), span=3)
-        row(5, "Thinking off", ttk.Combobox(
-            form, textvariable=self.v["thinking_off"],
-            values=list(providers.THINKING_OFF), state="readonly"))
+        self.model_cb = ttk.Combobox(form, textvariable=self.v["model"], height=20)
+        row(4, "Model", self.model_cb, span=2)
+        mf = ttk.Frame(form)
+        mf.grid(row=4, column=3, sticky="w", padx=(8, 0))
+        self.fetch_btn = ttk.Button(mf, text="Fetch", width=6,
+                                    command=lambda: self._auto_fetch(force=True))
+        self.fetch_btn.pack(side="left")
+        ttk.Label(mf, textvariable=self.v_models_n, style="Muted.TLabel").pack(
+            side="left", padx=(6, 0))
+        th = ttk.Frame(form)
+        self.level_cb = ttk.Combobox(th, textvariable=self.v_think, width=18, state="readonly",
+                                     values=list(providers.THINKING_LABELS.values()))
+        self.level_cb.bind("<<ComboboxSelected>>", self._on_think)
+        self.level_cb.pack(side="left")
+        row(5, "Thinking", th)
         sp = ttk.Frame(form)
         ttk.Label(sp, text="Concurrency").pack(side="left")
         ttk.Spinbox(sp, from_=1, to=64, width=4,
@@ -149,7 +179,8 @@ class ProvidersPage(ttk.Frame):
         self.test_var = tk.StringVar()
         ttk.Label(bar, textvariable=self.test_var, style="Muted.TLabel").pack(
             side="left", padx=6)
-        note = ttk.Label(parent, text=CLOUD_NOTE, style="Muted.TLabel", justify="left")
+        self.v_note = tk.StringVar(value=CLOUD_NOTE)
+        note = ttk.Label(parent, textvariable=self.v_note, style="Muted.TLabel", justify="left")
         note.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         autowrap(note)
 
@@ -166,21 +197,107 @@ class ProvidersPage(ttk.Frame):
         self.probe_stop_btn = ttk.Button(bar, text="Stop", state="disabled",
                                          style="Danger.TButton", command=self._stop_probe)
         self.probe_stop_btn.pack(side="left", padx=6)
-        self.apply_btn = ttk.Button(bar, text="Apply safe value", state="disabled",
-                                    command=self._apply_safe)
+        self.apply_btn = ttk.Button(bar, text="Apply", state="disabled",
+                                    command=self._apply_best)
         self.apply_btn.pack(side="left")
         self.probe_var = tk.StringVar(
-            value="Sends small test batches at N = 1, 2, 4, 8, 16 (3 rounds each).")
+            value="Starts at 1, jumps to 4, then narrows in (up to %d requests)."
+            % probe.max_requests())
         ttk.Label(box, textvariable=self.probe_var, style="Muted.TLabel").grid(
             row=2, column=0, sticky="w", pady=(6, 0))
         fr, self.ptree = make_table(box, [
             ("n", "N", 50, "e"), ("ok", "OK", 60, "e"), ("err", "Errors", 60, "e"),
             ("rl", "429", 60, "e"), ("lps", "Lines/s", 80, "e"),
-            ("p95", "p95 (s)", 80, "e")], height=4)
+            ("med", "Median (s)", 80, "e"), ("res", "Result", 70, "w")], height=4)
         fr.grid(row=1, column=0, sticky="nsew")
 
     def _toggle_key(self):
         self.key_entry.config(show="" if self.v_show.get() else "•")
+
+    # ---------------------------------------------------------------- kind / models
+    def _apply_kind_ui(self):
+        """Agent kinds pick a CLI instead of an API style and need no URL, key or thinking flag."""
+        agent = self.v["kind"].get() == "agent"
+        self.v_note.set(THINK_NOTE if self.v["kind"].get() == "local" else CLOUD_NOTE)
+        self.style_cb.config(values=providers.AGENT_STYLES if agent
+                             else [s[0] for s in providers.SERVERS])
+        self.v_server.set(self.v["style"].get() if agent else providers.server_name(
+            {"style": self.v["style"].get(), "thinking_off": self.v["thinking_off"].get()}))
+        mode = self.v["thinking"].get()
+        self.v_think.set(providers.THINKING_LABELS.get(mode, providers.THINKING_LABELS["off"]))
+        self.v_style_lbl.set("Agent" if agent else "Server")
+        self.v_url_lbl.set("Command" if agent else "Base URL")
+        self.url_entry.config(textvariable=self.v["command" if agent else "base_url"])
+        self.key_entry.config(state="disabled" if agent else "normal")
+        self.level_cb.config(state="disabled" if agent else "readonly")
+
+    def _on_server(self, _e=None):
+        name = self.v_server.get()
+        if name in providers.AGENT_STYLES:
+            self.v["style"].set(name)
+        else:
+            _, style, lever = next(s for s in providers.SERVERS if s[0] == name)
+            self.v["style"].set(style)
+            self.v["thinking_off"].set(lever)
+        self._auto_fetch()
+
+    def _on_think(self, _e=None):
+        label = self.v_think.get()
+        self.v["thinking"].set(next(k for k, v in providers.THINKING_LABELS.items() if v == label))
+
+    def _on_kind(self, _e=None):
+        agent = self.v["kind"].get() == "agent"
+        if agent and self.v["style"].get() not in providers.AGENT_STYLES:
+            self.v["style"].set(providers.AGENT_STYLES[0])
+            self.v["thinking_off"].set("none")
+        elif not agent and self.v["style"].get() not in providers.HTTP_STYLES:
+            self.v["style"].set(providers.HTTP_STYLES[0])
+        self._apply_kind_ui()
+        self._auto_fetch()
+
+    def _fetch_key(self):
+        g = lambda k: self.v[k].get().strip()
+        if g("style") in providers.AGENT_STYLES:
+            return (g("style"), g("command"))
+        return (g("style"), g("base_url"), g("api_key"))
+
+    def _auto_fetch(self, force=False):
+        """Fill the model dropdown; cached per style/URL/key, refetched on Fetch."""
+        if self.cur is None:
+            return
+        key = self._fetch_key()
+        if not force and key in self._models:
+            return self._show_models(self._models[key])
+        if key in self._fetching:
+            return
+        self._fetching.add(key)
+        self.v_models_n.set("…")
+        p = {"style": key[0], "kind": self.v["kind"].get()}
+        p.update({"command": key[1]} if len(key) == 2 else {"base_url": key[1], "api_key": key[2]})
+        self.app.run_thread(self._models_worker, key, p)
+
+    def _models_worker(self, key, p):
+        try:
+            ids, msg = providers.list_models(p), ""
+        except Exception as e:
+            ids, msg = None, providers._redact(str(e), p.get("api_key"))
+        self.app.post("v_models", key, ids, msg)
+
+    def _on_models(self, key, ids, msg):
+        self._fetching.discard(key)
+        if ids is not None:
+            self._models[key] = ids
+        if self.cur is None or key != self._fetch_key():
+            return  # form moved on to another profile
+        if ids is None:
+            self.v_models_n.set("failed")
+            self.app.set_status("model list: %s" % msg[:200])
+        else:
+            self._show_models(ids)
+
+    def _show_models(self, ids):
+        self.model_cb.config(values=ids)
+        self.v_models_n.set("%d models" % len(ids))
 
     # ---------------------------------------------------------------- profile <-> form
     def _refresh_tree(self):
@@ -214,9 +331,11 @@ class ProvidersPage(ttk.Frame):
     def _load_form(self, i):
         self.cur = i
         p = self.items[i]
-        for k in ("label", "kind", "style", "base_url", "api_key", "model",
-                  "thinking_off", "concurrency", "rpm"):
+        for k in FORM_KEYS:
             self.v[k].set(str(p.get(k) if p.get(k) is not None else ""))
+        self._apply_kind_ui()
+        self.model_cb.config(values=())
+        self.v_models_n.set("")
         self.v_enabled.set(bool(p.get("enabled", True)))
         self.fb_list.delete(0, "end")
         self._fb_ids = [q["id"] for j, q in enumerate(self.items) if j != i]
@@ -227,13 +346,15 @@ class ProvidersPage(ttk.Frame):
             if qid in (p.get("fallback") or []):
                 self.fb_list.selection_set(n)
         self.test_var.set("")
+        self._auto_fetch()
 
     def _commit_form(self):
         if self.cur is None or self.cur >= len(self.items):
             return
         p = self.items[self.cur]
-        for k in ("label", "kind", "style", "base_url", "api_key", "model", "thinking_off"):
-            p[k] = self.v[k].get().strip()
+        for k in FORM_KEYS:
+            if k not in ("concurrency", "rpm"):
+                p[k] = self.v[k].get().strip()
         for k, lo in (("concurrency", 1), ("rpm", 0)):
             try:
                 p[k] = max(lo, int(float(self.v[k].get())))
@@ -264,19 +385,11 @@ class ProvidersPage(ttk.Frame):
             self.app.save_settings()
             self.app.providers_changed()
 
-    def _unique_id(self, base):
-        slug = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-") or "provider"
-        ids, cand, n = {p["id"] for p in self.items}, slug, 2
-        while cand in ids:
-            cand = "%s-%d" % (slug, n)
-            n += 1
-        return cand
-
     def _add(self):
         self._commit_form()
         label = "New provider"
         self.items.append(providers.new_provider(
-            id=self._unique_id(label), label=label, kind="cloud", style="openai",
+            id=providers.unique_id(label, self.items), label=label, kind="cloud", style="openai",
             base_url="https://api.openai.com/v1", thinking_off="none"))
         self._refresh_tree()
         self._select_index(len(self.items) - 1)
@@ -287,7 +400,7 @@ class ProvidersPage(ttk.Frame):
         self._commit_form()
         q = copy.deepcopy(self.items[self.cur])
         q["label"] = (q.get("label") or q["id"]) + " copy"
-        q["id"] = self._unique_id(q["label"])
+        q["id"] = providers.unique_id(q["label"], self.items)
         self.items.append(q)
         self._refresh_tree()
         self._select_index(len(self.items) - 1)
@@ -350,10 +463,12 @@ class ProvidersPage(ttk.Frame):
         p = self._current()
         if not p:
             return
-        if p.get("kind") == "cloud" and not messagebox.askokcancel(
+        if p.get("kind") != "local" and not messagebox.askokcancel(
                 "Concurrency test",
-                "This sends about 45 small requests to a cloud provider. "
-                "It may cost money and can trigger rate limits. Continue?", parent=self):
+                "This sends up to %d small requests to a cloud provider or agent. "
+                % probe.max_requests() +
+                "It may cost money or usage and can trigger rate limits. Continue?",
+                parent=self):
             return
         self._probe_busy = True
         self._probe_stop = threading.Event()
@@ -371,7 +486,7 @@ class ProvidersPage(ttk.Frame):
             res = probe.run_probe(p, stop_flag=stop,
                                   on_level=lambda lv: self.app.post("v_level", lv))
         except Exception as e:
-            res = {"levels": [], "fastest": 0, "safe": 0,
+            res = {"levels": [], "best": 0,
                    "stopped_because": providers._redact(repr(e), p.get("api_key"))}
         self.app.post("v_probe_done", res)
 
@@ -384,29 +499,30 @@ class ProvidersPage(ttk.Frame):
     def _on_level(self, lv):
         self.ptree.insert("", "end", values=(
             lv["n"], lv["ok"], lv["errors"], lv["rate_limited"],
-            "%.2f" % lv["lines_per_sec"], "%.2f" % lv["p95"]))
+            "%.2f" % lv["lines_per_sec"], "%.2f" % lv["median"], lv["verdict"]))
 
     def _on_probe_done(self, res):
         self._probe_busy = False
         self._last_probe = res
         self.probe_btn.config(state="normal")
         self.probe_stop_btn.config(state="disabled")
-        self.probe_var.set("Fastest: N=%s    Safe: N=%s    (%s)" % (
-            res.get("fastest") or "-", res.get("safe") or "-",
-            res.get("stopped_because", "")))
-        self.apply_btn.config(state="normal" if res.get("safe") else "disabled")
+        best = res.get("best")
+        self.probe_var.set("Recommended: N=%s    (%s)" % (best or "-",
+                                                       res.get("stopped_because", "")))
+        self.apply_btn.config(state="normal" if best else "disabled",
+                              text=("Apply N=%d" % best) if best else "Apply")
 
-    def _apply_safe(self):
+    def _apply_best(self):
         res = self._last_probe
-        if not res or not res.get("safe"):
+        if not res or not res.get("best"):
             return
         idx = next((i for i, p in enumerate(self.items) if p["id"] == self._probe_pid), None)
         if idx is None:
             return
-        self.items[idx]["concurrency"] = int(res["safe"])
+        self.items[idx]["concurrency"] = int(res["best"])
         self.items[idx]["concurrency_tested"] = time.strftime("%Y-%m-%d %H:%M:%S")
         if idx == self.cur:
-            self.v["concurrency"].set(str(res["safe"]))
+            self.v["concurrency"].set(str(res["best"]))
         self._commit_form()
         if self._save():
-            self.app.set_status("concurrency %d saved to '%s'" % (res["safe"], self._probe_pid))
+            self.app.set_status("concurrency %d saved to '%s'" % (res["best"], self._probe_pid))

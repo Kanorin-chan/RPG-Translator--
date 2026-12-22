@@ -250,6 +250,8 @@ def _write_config(root, config_template, config_rel, lang, url,
             "FallbackFontTextMeshPro": bundle_rel,
             "EnableUIResizing": "True",
             "AutofitText": "True",
+            # the web UI edits the cache file; the game picks edits up without a restart
+            "ReloadTranslationsOnFileChange": "True",
         },
     }
     lines, bom, nl = configure_game._read_lines(config_template)
@@ -550,7 +552,8 @@ def reconfigure(game_root, lang="zh-Hant"):
     mani = load_manifest(root)
     added = mani.get("files") if mani else None
     bundle_rel = _install_font_bundle(root, lang, added_files=added)
-    desired["Behaviour"] = {"FallbackFontTextMeshPro": bundle_rel}
+    desired["Behaviour"] = {"FallbackFontTextMeshPro": bundle_rel,
+                            "ReloadTranslationsOnFileChange": "True"}
     lines, bom, nl = configure_game._read_lines(cfg_path)
     new_lines, changes = configure_game.apply_changes(lines, nl, desired)
     configure_game._write_lines(cfg_path, new_lines, bom)

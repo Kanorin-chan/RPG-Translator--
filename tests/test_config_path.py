@@ -93,6 +93,7 @@ class InstallFontTest(unittest.TestCase):
         self.assertIn("OverrideFontTextMeshPro=Microsoft JhengHei", text)
         self.assertIn("Endpoint=CustomTranslate", text)
         self.assertIn("Language=zh-Hant", text)
+        self.assertIn("ReloadTranslationsOnFileChange=True", text)
 
     def test_tmp_fallback_for_maps_by_language(self):
         self.assertEqual(variants.tmp_fallback_for("zh-Hant")["Family"],
@@ -126,6 +127,8 @@ class InstallFontTest(unittest.TestCase):
             with open(cfg_file, encoding="utf-8") as f:
                 text = f.read()
             self.assertIn("Family=Microsoft YaHei", text.replace(" ", "").replace("MicrosoftYaHei", "Microsoft YaHei"))
+            with open(os.path.join(root, variants.DEFAULT_CONFIG_REL), encoding="utf-8-sig") as f:
+                self.assertIn("ReloadTranslationsOnFileChange=True", f.read())
             if variants.tmp_bundle_for("zh-Hans"):
                 with open(os.path.join(root, variants.DEFAULT_CONFIG_REL), encoding="utf-8-sig") as f:
                     self.assertIn("FallbackFontTextMeshPro=BepInEx\\fonts\\tmp_zh_hans", f.read())

@@ -37,6 +37,8 @@ class Line:
     status: str = "new"        # one of STATUSES
     flagged: bool = False      # auto (failed check) or manual
     note: str = ""             # why it was flagged/kept (e.g. "language_drift")
+    rejected: str = ""         # status kept: the answer that failed the check (see runner.why)
+    by: str = ""               # who wrote the translation: core.brain_of(), or "hand"
     locator: dict = field(default_factory=dict)  # reader-private patch-back info
 
 

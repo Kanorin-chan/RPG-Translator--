@@ -7,12 +7,14 @@ Unit of work is a SCENE, so context lives inside a scene and scenes can run on a
 thread pool without sharing prompts. Standard library only (PYTHONUTF8=1).
 """
 
+import collections
 import concurrent.futures
 import threading
 import time
 
 from rpgt import core
 from rpgt import project as project_mod
+from rpgt import providers
 
 
 # --------------------------------------------------------------------------- #
@@ -38,14 +40,14 @@ def _call_with_fallback(fn, cfgs):
 # per-line work (no shared state touched here)
 # --------------------------------------------------------------------------- #
 def _finish(cfg, glossary, mode, src, tr, ctx):
-    """Validate one translation. Returns (status, text, note)."""
+    """Validate one translation. Returns (status, text, note, by, rejected answer)."""
+    by = core.brain_of(cfg)
     if not tr.strip():
-        return "kept", src, "empty_output"
-    reason = core.rejection_reason(cfg, src, tr)
-    fixed, ok = core.validate_or_recover(cfg, glossary, src, tr, mode, ctx)
-    if ok:
-        return "ok", fixed, ""
-    return "kept", src, (reason or "retry_error") + "_after_retry"
+        return "kept", src, "empty_output", by, ""
+    fixed, ok, reason, rejected = core.recover(cfg, glossary, src, tr, mode, ctx)
+    if fixed != tr:  # the retry's answer (or its rejection), and a retry goes alone
+        by = core.brain_of(core.solo_cfg(cfg))
+    return "ok" if ok else "kept", fixed, reason, by, rejected
 
 
 def _solo(cfgs, glossary, mode, src, ctx, temp):
@@ -54,12 +56,12 @@ def _solo(cfgs, glossary, mode, src, ctx, temp):
             lambda c: core.translate_solo(c, glossary, src, temp, mode, ctx), cfgs)
     except Exception as e:
         core.log_failure(src, "<solo error: %r>" % e, "solo_exception")
-        return "failed", src, "llm_error: %r" % (e,)
-    return _finish(used, glossary, mode, src, tr, ctx)
+        return "failed", src, "llm_error: %r" % (e,), "", ""
+    return _finish(core.solo_cfg(used), glossary, mode, src, tr, ctx)
 
 
 def _translate_batch(cfgs, glossary, mode, lines, ctx, temp, mtpe):
-    """One batch -> [(status, text, note)] aligned with lines. Never raises."""
+    """One batch -> [(status, text, note, by, rejected)] aligned with lines. Never raises."""
     sources = [l.source for l in lines]
     trs, used = None, None
     try:
@@ -79,17 +81,66 @@ def _translate_batch(cfgs, glossary, mode, lines, ctx, temp, mtpe):
 
 
 def _apply(line, res):
-    status, text, note = res
+    status, text, note, by, rejected = res
     if status == "ok":
         line.translation, line.status, line.flagged, line.note = text, "ok", False, ""
+        line.by, line.rejected = by, ""
     elif status == "kept":
         line.translation, line.status, line.flagged, line.note = text, "kept", True, note
+        line.by, line.rejected = by, rejected
     else:  # failed: leave status alone so a resume retries it
         line.note = note
 
 
+def _tally(by_counts, res):
+    if res[0] in ("ok", "kept") and res[3]:
+        key = "%s %s" % (res[3], res[0])
+        by_counts[key] = by_counts.get(key, 0) + 1
+
+
+def why(line):
+    """Plain words for a line that is not translated: what was wrong with the rejected answer."""
+    note, bad = line.note or "", line.rejected or ""
+    if line.status == "skipped":
+        return note or "nothing to translate"
+    if line.status == "new" and "token limit" in note:
+        return "ran out of tokens before answering"
+    if line.status == "new":
+        return "model did not answer, next run retries" if note else ""
+    if line.status != "kept":
+        return ""
+    if note.startswith("language_drift"):
+        chars = core.foreign_chars(line.source, bad)
+        kind = "wrong characters" if chars and not core.KANA_RE.search(bad) else "Japanese left"
+        return kind + (": " + "".join(dict.fromkeys(chars))[:12] if chars else "")
+    if note.startswith("structure_mismatch"):
+        if not bad:
+            return "codes changed"
+        (h1, b1, c1), (h2, b2, c2) = core.structure_sig(line.source), core.structure_sig(bad)
+        a = collections.Counter(c1) + collections.Counter({"♡": h1, "♥": b1})
+        b = collections.Counter(c2) + collections.Counter({"♡": h2, "♥": b2})
+        parts = ["%s %s" % (w, " ".join(sorted(d.elements())))
+                 for w, d in (("lost", a - b), ("added", b - a)) if d]
+        return "codes changed: " + ", ".join(parts)
+    if note.startswith("refusal"):
+        return "looks like a refusal"
+    return {"empty_output": "empty answer",
+            "retry_exception": "no answer on the retry"}.get(note, note or "reason not recorded")
+
+
 def _ctx_arg(pairs):
     return pairs or None
+
+
+def flag_refusals(project):
+    """Accepted lines that are really refusals -> kept + flagged. Returns their ids."""
+    hit = []
+    for l in project.lines:
+        if l.status == "ok" and providers.is_refusal(l.translation, l.source):
+            l.rejected = l.translation
+            l.translation, l.status, l.flagged, l.note = l.source, "kept", True, "refusal"
+            hit.append(l.id)
+    return hit
 
 
 # --------------------------------------------------------------------------- #
@@ -126,19 +177,32 @@ def _translate_name(cfgs, glossary, mode, raw, temp):
     return None
 
 
-def _ensure_names(project, lines, cfgs, glossary, mode, temp, stopping=lambda: False):
+NAMES_SAVE_EVERY = 20  # a big game has hundreds of names; a crash must not lose them
+
+
+def _ensure_names(project, lines, cfgs, glossary, mode, temp, stopping=lambda: False,
+                  on_name=None, save=lambda: None):
     """Fill project.meta["names"] for the speakers of `lines`, then copy the map onto
-    every tagged line's locator["speaker_tr"] (read by the reader's apply())."""
+    every named line's locator["speaker_tr"] (read by the reader's apply())."""
     names = project.meta.setdefault("names", {})
-    lines = [l for l in lines if l.speaker and l.locator.get("tag")]  # tagged speakers only
-    for raw in sorted({l.speaker for l in lines if l.speaker not in names}):
+    # only names the reader can write back: a tag in the message, or a name box of its own
+    named = lambda l: l.speaker and (l.locator.get("tag") or l.locator.get("namebox"))
+    lines = [l for l in lines if named(l)]
+    todo = sorted({l.speaker for l in lines if l.speaker not in names})
+    if todo and on_name is not None:
+        on_name(0, len(todo), "", "")
+    for n, raw in enumerate(todo, 1):
         if stopping():
             break
         tr = _translate_name(cfgs, glossary, mode, raw, temp)
         if tr is not None:
             names[raw] = tr
-    for l in project.lines:  # every tagged line, so already-ok lines pick up edited names too
-        if l.locator.get("tag") and l.speaker in names:
+        if on_name is not None:
+            on_name(n, len(todo), raw, tr or "")
+        if n % NAMES_SAVE_EVERY == 0:
+            save()
+    for l in project.lines:  # every named line, so already-ok lines pick up edited names too
+        if named(l) and l.speaker in names:
             l.locator["speaker_tr"] = names[l.speaker]
 
 
@@ -147,12 +211,16 @@ def _ensure_names(project, lines, cfgs, glossary, mode, temp, stopping=lambda: F
 # --------------------------------------------------------------------------- #
 def run_project(project, cfgs, glossary, *, project_path=None, concurrency=1,
                 batch_size=None, context_k=None, only_ids=None, force=False,
-                on_progress=None, on_line=None, stop_flag=None):
+                on_progress=None, on_line=None, stop_flag=None, on_name=None):
+    """on_name(done, total, name, translation) reports the speaker-name step, which runs
+    before the first batch."""
     if not cfgs:
         raise ValueError("cfgs must hold at least one cfg")
     cfg0 = cfgs[0]
     mode = core.get_mode(cfg0)
     bsize = max(1, int(batch_size or cfg0.get("batch_size", 40)))
+    if cfg0.get("provider"):
+        bsize = providers.batch_limit(cfg0["provider"], bsize)
     if context_k is None:
         context_k = int(cfg0.get("context_window", 4))
     if not cfg0.get("context_enabled", True):
@@ -165,6 +233,8 @@ def run_project(project, cfgs, glossary, *, project_path=None, concurrency=1,
     t0 = time.time()
 
     counts = {"ok": 0, "kept": 0, "skipped": 0, "failed": 0, "protected": 0}
+    by_counts = {}  # "agy · gemini-x ok" -> n
+    kept_ids = []
     state = {"batches_done": 0, "scenes_done": 0, "stopped": False}
     lock = threading.Lock()
 
@@ -214,11 +284,14 @@ def run_project(project, cfgs, glossary, *, project_path=None, concurrency=1,
                 results = _translate_batch(cfgs, glossary, mode, batch, ctx, temp, mtpe)
             except Exception as e:  # last-resort guard: a scene must never kill the run
                 core.log_failure("<scene %s>" % sid, "<batch error: %r>" % e, "batch_exception")
-                results = [("failed", l.source, "batch_error: %r" % (e,)) for l in batch]
+                results = [("failed", l.source, "batch_error: %r" % (e,), "", "") for l in batch]
             with lock:
                 for l, r in zip(batch, results):
                     _apply(l, r)
                     counts[r[0]] += 1
+                    _tally(by_counts, r)
+                    if r[0] == "kept":
+                        kept_ids.append(l.id)
                 state["batches_done"] += 1
                 if state["batches_done"] % save_every == 0:
                     save()
@@ -238,8 +311,9 @@ def run_project(project, cfgs, glossary, *, project_path=None, concurrency=1,
             core.log_failure("<scene %s>" % item[0], "<crash: %r>" % e, "scene_crash")
 
     # Names first, single-threaded: one call per distinct name, shared by every scene.
-    _ensure_names(project, [l for _, _, bs in plan for b in bs for l in b],
-                  cfgs, glossary, mode, temp, stopping)
+    # Lines already done count too: their message can be ok while the name never was.
+    _ensure_names(project, [l for l in project.lines if only is None or l.id in only],
+                  cfgs, glossary, mode, temp, stopping, on_name, save)
 
     if concurrency == 1:
         for item in plan:
@@ -254,7 +328,8 @@ def run_project(project, cfgs, glossary, *, project_path=None, concurrency=1,
         "failed": counts["failed"], "protected": counts["protected"],
         "scenes_done": state["scenes_done"], "scenes_total": scenes_total,
         "batches_done": state["batches_done"], "batches_total": total_batches,
-        "stopped": state["stopped"], "elapsed": time.time() - t0,
+        "stopped": state["stopped"], "elapsed": time.time() - t0, "by": by_counts,
+        "kept_ids": kept_ids,
     }
 
 
@@ -277,6 +352,8 @@ def retranslate_lines(project, line_ids, cfgs, glossary, *, context_k=None,
     temp = float(cfg0.get("temperature", 0.3))
     t0 = time.time()
     counts = {"ok": 0, "kept": 0, "skipped": 0, "failed": 0, "missing": 0}
+    by_counts = {}
+    kept_ids = []
     stopped = False
 
     by_id = project.by_id()
@@ -301,10 +378,13 @@ def retranslate_lines(project, line_ids, cfgs, glossary, *, context_k=None,
             res = _solo(cfgs, glossary, mode, l.source, ctx, temp)
             _apply(l, res)
             counts[res[0]] += 1
+            _tally(by_counts, res)
+            if res[0] == "kept":
+                kept_ids.append(l.id)
         if on_line is not None:
             on_line(l)
 
     if project_path:
         project.save(project_path)
-    counts.update(stopped=stopped, elapsed=time.time() - t0)
+    counts.update(stopped=stopped, elapsed=time.time() - t0, by=by_counts, kept_ids=kept_ids)
     return counts

@@ -6,8 +6,12 @@ import os
 import sys
 import time
 import unittest
-import tkinter as tk
+try:
+    import tkinter as tk
+except ImportError as _e:   # e.g. a Linux box without python3-tk
+    raise unittest.SkipTest("tkinter not installed: %r" % _e)
 from tkinter import ttk
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if HERE not in sys.path:
@@ -114,12 +118,101 @@ class ReviewPageTest(unittest.TestCase):
         p.save_edit()
         l = self.proj.lines[1]
         self.assertEqual((l.translation, l.status), ("Edited text\nsecond line", "edited"))
+        self.assertEqual(l.by, "hand")
         self.assertEqual(p.tree.set("r1", "status"), "edited")
         self.assertTrue(p.tree.set("r1", "translation").endswith("…"))
         self.assertEqual(self.calls["save"], 1)
         p.revert_line()
         self.assertEqual((l.translation, l.status), ("Hello 1", "ok"))
         self.assertEqual(p.tree.set("r1", "status"), "ok")
+
+    def test_kept_line_shows_why_and_the_rejected_answer(self):
+        l = self.proj.lines[2]
+        l.source, l.translation, l.flagged = "んあっ", "んあっ", True
+        l.note, l.rejected = "language_drift_after_retry", "嗯啊っ"
+        self.load()
+        p = self.page
+        self.assertEqual(p.tree.set("r2", "status"), "kept")  # not hidden behind "flagged"
+        self.assertEqual(p.tree.set("r2", "why"), "Japanese left: っ")
+        self.assertEqual(p.tree.set("r1", "why"), "")
+        p.tree.selection_set("r2")
+        p._show_detail()
+        self.assertIn("Japanese left: っ", p.v_head.get())
+        self.assertIn("嗯啊っ", p.t_ctx.get("1.0", "end"))
+
+    # ---- replace all ----
+    def _names_project(self):
+        L = P.Line
+        lines = [L(id="a", file="f", scene="s1", order=0, kind="dialogue", source="リコ", speaker="リコ",
+                   translation="莉子說：\\C[1]莉子1", status="ok", locator={"namebox": True, "speaker_tr": "莉子"}),
+                 L(id="b", file="f", scene="s2", order=1, kind="dialogue", source="x", translation="和莉子莉子",
+                   status="edited", by="hand"),
+                 L(id="c", file="f", scene="s2", order=2, kind="dialogue", source="莉子", translation="莉子",
+                   status="kept", flagged=True),
+                 L(id="d", file="f", scene="s2", order=3, kind="dialogue", source="y", translation="無關",
+                   status="ok", by="local · g")]
+        self.proj = P.Project(root="x", engine="t", lines=lines, meta={"names": {"リコ": "莉子", "タクヤ": "拓也"}})
+        self.load()
+
+    def _replace(self, find, repl, ok=True):
+        p = self.page
+        p.v_find.set(find)
+        p.v_repl.set(repl)
+        with mock.patch.object(review_page.messagebox, "askokcancel", return_value=ok) as ask:
+            p.replace_all()
+        return ask
+
+    def test_replace_all_exact_text_only_in_real_translations(self):
+        self._names_project()
+        ask = self._replace("莉子", "莉可")
+        msg = ask.call_args[0][1]
+        self.assertIn("2 line(s)", msg)          # a and b; c is untranslated Japanese, d has no match
+        self.assertIn("4 place(s)", msg)
+        self.assertIn("1 speaker name(s)", msg)
+        a, b, c, d = self.proj.lines
+        self.assertEqual(a.translation, "莉可說：\\C[1]莉可1")
+        self.assertEqual(b.translation, "和莉可莉可")
+        self.assertEqual((c.translation, c.status), ("莉子", "kept"))
+        self.assertEqual((d.translation, d.status, d.by), ("無關", "ok", "local · g"))
+        self.assertEqual((a.status, a.by), ("edited", "hand"))
+        self.assertEqual(self.proj.meta["names"], {"リコ": "莉可", "タクヤ": "拓也"})
+        self.assertEqual(a.locator["speaker_tr"], "莉可")
+        self.assertEqual(self.page.tree.set("r0", "translation"), "莉可說：\\C[1]莉可1")
+        self.assertEqual(self.calls["save"], 1)
+
+    def test_replace_never_touches_codes(self):
+        self._names_project()
+        self._replace("1", "2")
+        self.assertEqual(self.proj.lines[0].translation, "莉子說：\\C[1]莉子2")
+
+    def test_replace_respects_the_filter_and_cancel(self):
+        self._names_project()
+        self._replace("莉子", "莉可", ok=False)
+        self.assertEqual(self.proj.lines[0].translation, "莉子說：\\C[1]莉子1")
+        self.page.set_filter(scene="s2")
+        self.settle()
+        self._replace("莉子", "莉可")
+        self.assertEqual(self.proj.lines[0].translation, "莉子說：\\C[1]莉子1")  # s1: not shown
+        self.assertEqual(self.proj.lines[1].translation, "和莉可莉可")
+
+    def test_undo_replace_restores_everything(self):
+        self._names_project()
+        before = [(l.translation, l.status, l.by, dict(l.locator)) for l in self.proj.lines]
+        self._replace("莉子", "莉可")
+        self.assertEqual(str(self.page.btn_undo.cget("state")), "normal")
+        self.page.undo_replace()
+        self.assertEqual([(l.translation, l.status, l.by, dict(l.locator)) for l in self.proj.lines], before)
+        self.assertEqual(self.proj.meta["names"]["リコ"], "莉子")
+        self.assertEqual(self.page.tree.set("r0", "status"), "ok")
+        self.assertEqual(str(self.page.btn_undo.cget("state")), "disabled")
+
+    def test_replace_nothing_found_or_empty(self):
+        self._names_project()
+        ask = self._replace("不存在", "x")
+        ask.assert_not_called()
+        ask = self._replace("", "x")
+        ask.assert_not_called()
+        self.assertEqual(self.calls["save"], 0)
 
     def test_flag_toggle(self):
         self.load()

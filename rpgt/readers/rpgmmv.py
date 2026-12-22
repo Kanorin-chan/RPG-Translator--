@@ -6,6 +6,7 @@ import json
 import os
 import re
 
+from rpgt.core import KANA_RE
 from rpgt.project import Line
 from rpgt.readers.base import PatchError, Reader as _Base
 
@@ -135,6 +136,156 @@ def _scan_plugins(text):
     return out
 
 
+# ---------- which plugin arguments are text ----------
+
+_TAG = re.compile(r"^[ \t*]*@(param|command|arg|help|type)\b[ \t]*(.*?)[ \t]*$", re.M)
+_BLOCK = re.compile(r"/\*(?:~struct~(\w+))?:(.*?)\*/", re.S)
+_STRUCT = re.compile(r"struct<(\w+)>", re.I)
+_NOT_TEXT = ("select", "combo", "file", "dir")  # @type values the plugin compares or loads, never draws
+# Struct fields read as display text. @type cannot tell a title from an id (both are "string"), so
+# this is a convention, kept narrow: a field missing here stays untranslated and coverage() lists it,
+# while a wrong entry would translate an id and break the plugin.
+_SHOWN_FIELDS = ("title", "description", "desc", "text", "message", "hint", "help", "caption")
+
+
+def _header_types(text):
+    """{(command or None, arg/param name): declared @type, "" when undeclared} from a plugin header.
+    Fields of /*~struct~Name: blocks are keyed ("~Name", field)."""
+    out = {}
+    for struct, block in _BLOCK.findall(text):
+        cmd = cur = None
+        for tag, val in _TAG.findall(block.replace("\r", "")):
+            if tag == "type":
+                if cur and not out[cur]:
+                    out[cur] = val
+                continue
+            cur = None
+            if tag == "command":
+                cmd = val
+            elif tag in ("param", "arg"):
+                cur = ("~" + struct if struct else cmd if tag == "arg" else None, val)
+                out.setdefault(cur, "")
+    return out
+
+
+def _nested_fields(v, out):
+    """Collect {field: {values}} from a plugin parameter holding JSON-in-a-string lists/structs."""
+    if isinstance(v, str) and v.lstrip().startswith(("[", "{")):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return
+    if isinstance(v, list):
+        for x in v:
+            _nested_fields(x, out)
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            if isinstance(x, str):
+                out.setdefault(k, set()).add(x.strip())
+            _nested_fields(x, out)
+
+
+def _pack(v):
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))  # same bytes as JSON.stringify
+
+
+def _nested_edit(v, sub, old, new):
+    """Replace `old` with `new` at path `sub` inside JSON-in-a-string data, re-packing each level.
+    Raises ValueError/KeyError/IndexError/TypeError when `old` is not there."""
+    if not sub:
+        if v != old:
+            raise ValueError("expected %r, found %r" % (old, v))
+        return new
+    d = json.loads(v) if isinstance(v, str) else v
+    d[sub[0]] = _nested_edit(d[sub[0]], sub[1:], old, new)
+    return _pack(d) if isinstance(v, str) else d
+
+
+class _PluginInfo:
+    """Tells display text from identifiers, using what the game's own plugins declare."""
+
+    def __init__(self, root, rel):
+        self._js = os.path.join(root, *(os.path.dirname(rel) + "/js").lstrip("/").split("/"))
+        self._types, self._names, self._fields = {}, {}, {}
+        p = os.path.join(self._js, "plugins.js")
+        if not os.path.isfile(p):
+            return
+        text = _rb(p).decode("utf-8-sig")
+        try:
+            spans = _scan_plugins(text)
+        except (ValueError, IndexError):
+            return
+        for path, a, b in spans:
+            if len(path) == 2 and path[1] == "name":
+                self._names[path[0]] = json.loads(text[a:b])
+        for path, a, b in spans:
+            if len(path) == 3 and path[1] == "parameters":
+                _nested_fields(json.loads(text[a:b]),
+                               self._fields.setdefault(self._names.get(path[0]), {}))
+
+    def _type(self, plugin, command, arg):
+        if plugin not in self._types:
+            p = os.path.join(self._js, "plugins", *("%s.js" % plugin).split("/"))
+            self._types[plugin] = (_header_types(_rb(p).decode("utf-8-sig", "replace"))
+                                   if os.path.isfile(p) else {})
+        return self._types[plugin].get((command, arg))
+
+    def plugin_name(self, index):
+        return self._names.get(index, "?")
+
+    def is_text(self, plugin, command, arg, value):
+        """command=None asks about a plugins.js parameter; plugin may be its index there."""
+        plugin = self._names.get(plugin, plugin)
+        t = self._type(plugin, command, arg)
+        if t is not None and t.lower().startswith(_NOT_TEXT):
+            return False
+        if command is None:
+            return True
+        # an undeclared command argument is nearly always a name/tag the plugin looks up, and one
+        # equal to the same-named field in the plugin's own config is a lookup key (achievement id)
+        return t != "" and value.strip() not in self._fields.get(plugin, {}).get(arg, ())
+
+    def nested_text(self, index, param, value):
+        """[(sub path, text)] of display fields inside a plugins.js struct parameter."""
+        plugin = self._names.get(index)
+        out = []
+
+        def walk(v, sub, declared):
+            m = _STRUCT.match(declared or "")
+            if not m:
+                return
+            if isinstance(v, str):
+                try:
+                    v = json.loads(v)
+                except ValueError:
+                    return
+            if isinstance(v, list):
+                for i, x in enumerate(v):
+                    walk(x, sub + [i], declared)
+            elif isinstance(v, dict):
+                for k, x in v.items():
+                    t = self._type(plugin, "~" + m.group(1), k) or ""
+                    if _STRUCT.match(t):
+                        walk(x, sub + [k], t)
+                    elif (isinstance(x, str) and k.lower() in _SHOWN_FIELDS and _CJK.search(x)
+                          and t.lower() in ("string", "multiline_string")):
+                        out.append((sub + [k], x))
+
+        walk(value, [], self._type(plugin, None, param))
+        # only text that can be written back without disturbing a byte around it
+        return [(s, x) for s, x in out if _nested_edit(value, s, x, x) == value]
+
+
+# ---------- coverage report ----------
+
+_CODES = {101: "speaker name", 102: "choices", 111: "condition", 122: "set variable", 320: "change name",
+          324: "change nickname", 325: "change profile", 355: "script", 655: "script",
+          356: "plugin command", 401: "message", 405: "scroll text", 108: "comment", 408: "comment",
+          118: "label", 119: "jump to label", 402: "choice branch", 657: "editor note"}
+_EDITOR_CODES = {108, 408, 118, 119, 402, 657}  # kept in the file for the editor or flow control, never drawn
+_EDITOR_NAMES = ("CommonEvents", "MapInfos", "Tilesets", "Animations", "Troops", "Map")  # "name" = editor label
+
+
 # ---------- the reader ----------
 
 class Reader(_Base):
@@ -161,6 +312,7 @@ class Reader(_Base):
         if rel is None:
             raise PatchError("not an RPG Maker MV/MZ folder: %s" % root)
         self._lines = []
+        self._info = _PluginInfo(root, rel)
         dd = os.path.join(root, *rel.split("/"))
 
         def has(n):
@@ -279,7 +431,8 @@ class Reader(_Base):
                 m = _NAME_TAG.match(text) if code == 101 else None
                 if m and m.group(1).strip() and text[m.end():].strip():
                     tag, spk, text = m.group(0), m.group(1), text[m.end():]  # tag stays out of the source
-                extra = {"tag": tag} if tag else {}
+                # namebox: MZ keeps the name in its own parameter instead of inside the message
+                extra = {"tag": tag} if tag else {"namebox": True} if spk.strip() else {}
                 ln = self._add(f, scene, "dialogue", text, lpath + [i], speaker=spk,
                                list=lpath, start=i, head=code, cont=cont, n=len(texts), **extra)
                 if ln and code == 105:  # scroll text is on-screen but the spec says skip
@@ -292,7 +445,8 @@ class Reader(_Base):
                         self._add(f, scene, "choice", ch, lpath + [i, "parameters", 0, k])
             elif code == 357 and len(params) > 3 and isinstance(params[3], dict):
                 for k, v in params[3].items():
-                    if isinstance(v, str) and _CJK.search(v) and not v.lstrip().startswith(("[", "{")):
+                    if (isinstance(v, str) and _CJK.search(v) and not v.lstrip().startswith(("[", "{"))
+                            and self._info.is_text(params[0], params[1], k, v)):
                         self._add(f, scene, "plugin", v, lpath + [i, "parameters", 3, k])
             i += 1
 
@@ -309,16 +463,107 @@ class Reader(_Base):
         for path, a, b in spans:
             if len(path) == 3 and path[1] == "parameters":
                 v = json.loads(text[a:b])
+                for sub, x in self._info.nested_text(path[0], path[2], v):
+                    self._add(prel, "plugins", "plugin", x, path + sub, plugins_js=True)
                 if (_CJK.search(v) and not _ASSET.search(v)
-                        and not v.lstrip().startswith(("[", "{"))):
+                        and not v.lstrip().startswith(("[", "{"))
+                        and self._info.is_text(path[0], None, path[2], v)):
                     self._add(prel, "plugins", "plugin", v, path, plugins_js=True)
+
+    # --- coverage ---
+
+    def coverage(self, root, lines):
+        rel = self._data_rel(root)
+        info = _PluginInfo(root, rel)
+        seen = {}  # file -> paths some line covers
+        for l in lines:
+            loc, s = l.locator, seen.setdefault(l.file, set())
+            if "start" in loc:
+                base = tuple(loc["list"])
+                s.update(base + (loc["start"] + 1 + k, "parameters", 0) for k in range(loc["n"]))
+                if loc.get("namebox"):
+                    s.add(base + (loc["start"], "parameters", 4))
+            else:
+                s.add(tuple(loc["path"]))
+        found = {}
+
+        def hit(file, path, text, where, drawn):
+            if KANA_RE.search(text) and path not in seen.get(file, ()):
+                found.setdefault((where, drawn), [0, text])[0] += 1
+
+        def walk(v, file, path, where, drawn, nested=False):
+            if nested and isinstance(v, str) and v.lstrip().startswith(("[", "{")):
+                try:
+                    v = json.loads(v)
+                except ValueError:
+                    pass
+            if isinstance(v, str):
+                hit(file, path, v, where, drawn)
+            elif isinstance(v, list):
+                for i, x in enumerate(v):
+                    walk(x, file, path + (i,), where, drawn, nested)
+            elif isinstance(v, dict) and isinstance(v.get("code"), int) and isinstance(v.get("parameters"), list):
+                command(v["code"], v["parameters"], file, path + ("parameters",))
+            elif isinstance(v, dict):
+                for k, x in v.items():
+                    top = where.split(" / ")[0]
+                    label = ((k == "name" and top in _EDITOR_NAMES)
+                             or (where == "System" and k in ("variables", "switches")))
+                    walk(x, file, path + (k,), "%s / %s" % (top, k) if not nested
+                         else "%s.%s" % (where, k), drawn and not label, nested)
+
+        def command(code, params, file, path):
+            if code == 357 and len(params) > 3 and isinstance(params[3], dict):
+                hit(file, path + (2,), str(params[2]), "event command 357 (editor note)", False)
+                for k, x in params[3].items():
+                    ok = not isinstance(x, str) or info.is_text(params[0], params[1], k, x)
+                    walk(x, file, path + (3, k), "%s %s / %s%s" % (
+                        params[0], params[1], k, "" if ok else " (identifier)"), ok, True)
+                return
+            name = _CODES.get(code)
+            for i, x in enumerate(params):
+                walk(x, file, path + (i,), "event command %d%s" % (code, " (%s)" % name if name else ""),
+                     code not in _EDITOR_CODES)
+
+        dd = os.path.join(root, *rel.split("/"))
+        for fn in sorted(os.listdir(dd)):
+            if fn.endswith(".json"):
+                try:
+                    data, _ = _load(os.path.join(dd, fn))
+                except ValueError:
+                    continue
+                walk(data, rel + "/" + fn, (), "Map" if _MAP.match(fn) else fn[:-5], True)
+        prel = (os.path.dirname(rel) + "/js/plugins.js").lstrip("/")
+        p = os.path.join(root, *prel.split("/"))
+        if os.path.isfile(p):
+            text = _rb(p).decode("utf-8-sig")
+            try:
+                spans = _scan_plugins(text)
+            except (ValueError, IndexError):
+                spans = []
+            for path, a, b in spans:
+                if len(path) == 3 and path[1] == "parameters":
+                    v = json.loads(text[a:b])
+                    ok = info.is_text(path[0], None, path[2], v)
+                    walk(v, prel, tuple(path), "plugins.js / %s / %s%s" % (
+                        info.plugin_name(path[0]), path[2], "" if ok else " (identifier)"), ok, True)
+        return sorted(((w, n, ex, d) for (w, d), (n, ex) in found.items()), key=lambda r: -r[1])
 
     # --- apply ---
 
+    @staticmethod
+    def _new_speaker(l):
+        """The translated name this line's command should get, or None when it stays."""
+        st = l.locator.get("speaker_tr")
+        ok = st and st != l.speaker and "\n" not in st and not (l.locator.get("tag") and ">" in st)
+        return st if ok and (l.locator.get("tag") or l.locator.get("namebox")) else None
+
     def apply(self, root, out_root, lines):
+        self._info = _PluginInfo(root, self._data_rel(root) or "data")
         by_file = {}
         for l in lines:
-            if l.translation and l.translation != l.source and l.locator.get("path") is not None:
+            if l.locator.get("path") is not None and (
+                    (l.translation and l.translation != l.source) or self._new_speaker(l)):
                 by_file.setdefault(l.file, []).append(l)
         written = []
         for file, ls in sorted(by_file.items()):
@@ -350,6 +595,10 @@ class Reader(_Base):
                 parent = self._get(data, path[:-1])
                 if parent[path[-1]] != l.source:
                     raise PatchError("stale locator for %s" % l.id)
+                if l.kind == "plugin":  # projects saved before is_text() may hold translated ids
+                    args = self._get(data, path[:-2])
+                    if not self._info.is_text(args[0], args[1], path[-1], l.source):
+                        continue
                 parent[path[-1]] = l.translation
             # highest start first so earlier indices stay valid after re-splits
             msgs.sort(key=lambda l: l.locator["start"], reverse=True)
@@ -371,10 +620,15 @@ class Reader(_Base):
         tag = loc.get("tag", "")
         if "\n".join(cmds[s + 1 + k]["parameters"][0] for k in range(n)) != tag + l.source:
             raise PatchError("stale locator for %s" % l.id)
-        st = loc.get("speaker_tr")  # translated name, set by the runner
-        if tag and st and ">" not in st and "\n" not in st:
+        st = self._new_speaker(l)
+        if loc.get("namebox"):
+            if cmds[s]["parameters"][4] != l.speaker:
+                raise PatchError("stale locator for %s (speaker changed)" % l.id)
+            if st:
+                cmds[s]["parameters"][4] = st
+        elif st:
             tag = "\\N<%s>" % st
-        new = (tag + l.translation).split("\n")
+        new = (tag + (l.translation or l.source)).split("\n")
         old = cmds[s + 1:s + 1 + n]
         indent = cmds[s].get("indent", 0)
         out = []
@@ -396,14 +650,20 @@ class Reader(_Base):
             spans = {tuple(p): (a, b) for p, a, b in _scan_plugins(text)}
         except (ValueError, IndexError) as e:
             raise PatchError("plugins.js unparseable: %s" % e)
-        edits = []
+        new = {}  # parameter path -> value; one parameter can hold many nested lines
         for l in ls:
-            span = spans.get(tuple(l.locator["path"]))
-            if span is None or json.loads(text[span[0]:span[1]]) != l.source:
+            path = l.locator["path"]
+            key, sub = tuple(path[:3]), path[3:]
+            try:
+                a, b = spans[key]
+                val = _nested_edit(new[key] if key in new else json.loads(text[a:b]),
+                                   sub, l.source, l.translation)
+            except (KeyError, IndexError, TypeError, ValueError):
                 raise PatchError("stale locator for %s" % l.id)
-            edits.append((span[0], span[1], json.dumps(l.translation, ensure_ascii=False)))
-        for a, b, rep in sorted(edits, reverse=True):
-            text = text[:a] + rep + text[b:]
+            if sub or self._info.is_text(path[0], None, path[2], l.source):
+                new[key] = val
+        for (a, b), val in sorted(((spans[k], v) for k, v in new.items()), reverse=True):
+            text = text[:a] + json.dumps(val, ensure_ascii=False) + text[b:]
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         with open(dst, "wb") as f:
             f.write((bom + text).encode("utf-8"))

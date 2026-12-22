@@ -1,4 +1,4 @@
-"""python -m rpgt  ->  the program window."""
-from rpgt.gui.app import main
+"""python -m rpgt  ->  the program window (web UI). The classic Tk window: python -m rpgt.gui."""
+from rpgt.web.app import run
 
-main()
+run()

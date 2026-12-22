@@ -3,9 +3,7 @@
 
 Everything slow runs on worker threads and reports through app.post(); this
 page only touches widgets from the main thread (handlers registered on app)."""
-import hashlib
 import os
-import sys
 import threading
 import time
 import tkinter as tk
@@ -14,7 +12,10 @@ from tkinter import filedialog, messagebox, ttk
 from rpgt import core
 from rpgt import patcher
 from rpgt import project as project_mod
+from rpgt import providers
+from rpgt import project_ops
 from rpgt import runner
+from rpgt.ui_logic import done_text, kept_text, summary_counts
 try:   # a broken reader module must not stop the UI from starting
     from rpgt import readers
     READERS_ERROR = ""
@@ -29,20 +30,6 @@ except Exception as _e:   # pragma: no cover - environment dependent
             return None
 from rpgt.gui.app_common import (LogText, autowrap, dropped_path, fmt_eta, make_table,
                         register_drop_tree)
-
-
-def archive_status_of(root):
-    """'archive-encrypted' if any loaded reader reports an undecryptable archive."""
-    for name in ("rpgmmv", "rpgmruby", "wolf"):
-        mod = sys.modules.get("readers." + name)
-        fn = getattr(mod, "archive_status", None)
-        if fn:
-            try:
-                if fn(root) == "archive-encrypted":
-                    return "archive-encrypted"
-            except Exception:
-                pass
-    return None
 
 
 class ProjectsPage(ttk.Frame):
@@ -107,7 +94,7 @@ class ProjectsPage(ttk.Frame):
             row=3, column=1, columnspan=3, sticky="ew", pady=2)
         ttk.Label(self.info, text="Provider").grid(row=1, column=2, sticky="e", padx=(16, 8))
         self.prov_cb = ttk.Combobox(self.info, textvariable=self.v_prov,
-                                    state="readonly", width=34)
+                                    state="readonly", width=56)
         self.prov_cb.grid(row=1, column=3, sticky="e")
         self.prov_cb.bind("<<ComboboxSelected>>", self._on_prov)
         self.warn = tk.StringVar()
@@ -136,7 +123,8 @@ class ProjectsPage(ttk.Frame):
 
         for k, fn in (("p_detect", self._on_detect), ("p_loaded", self._on_loaded),
                       ("p_log", self.log.append), ("p_progress", self._on_progress),
-                      ("p_line", self._on_line), ("p_done", self._on_done),
+                      ("p_line", self._on_line), ("p_names", self._on_names),
+                      ("p_done", self._on_done),
                       ("p_error", self._on_error),
                       ("p_rb_refused", self._on_rb_refused)):
             app.on(k, fn)
@@ -181,24 +169,22 @@ class ProjectsPage(ttk.Frame):
         if not p:
             self.v_lines.set("-")
             return
-        c = {}
-        for l in p.lines:
-            c[l.status] = c.get(l.status, 0) + 1
-        flagged = sum(1 for l in p.lines if l.flagged)
+        c = summary_counts(p)
+        if self.game_root:
+            self.app.games_touch(self.game_root, lines=c["translatable"], done=c["done"])
         self.v_lines.set("%d  (translated %d, kept original %d, edited %d, skipped %d, new %d; flagged %d)"
-                         % (len(p.lines), c.get("ok", 0), c.get("kept", 0),
-                            c.get("edited", 0), c.get("skipped", 0), c.get("new", 0),
-                            flagged))
+                         % (c["lines"], c["ok"], c["kept"], c["edited"], c["skipped"], c["new"],
+                            c["flagged"]))
+
+    @staticmethod
+    def _prov_text(p):
+        return "%s  (%s)" % (p.get("label") or p["id"], providers.describe(p))
 
     def refresh_providers(self):
         items = self.app.provider_items
-        labels = [p.get("label") or p["id"] for p in items]
-        self.prov_cb.config(values=labels)
+        self.prov_cb.config(values=[self._prov_text(p) for p in items])
         cur = self.app.default_provider()
-        if cur:
-            self.v_prov.set(cur.get("label") or cur["id"])
-        else:
-            self.v_prov.set("")
+        self.v_prov.set(self._prov_text(cur) if cur else "")
 
     def _on_prov(self, _e=None):
         i = self.prov_cb.current()
@@ -235,46 +221,43 @@ class ProjectsPage(ttk.Frame):
 
     def open_game(self, path):
         path = os.path.normpath(path)
+        self.app.games_touch(path, opened=True)
         self.game_root = path
         self.v_path.set(path)
         self.v_engine.set("detecting…")
         self.warn.set("")
-        self.project_path = os.path.join(path, "_rpgt", "project.json")
+        self.project_path = project_ops.project_path(path)
         self.v_proj.set(self.project_path)
         self.app.set_project(None, None)
         self._summary()
         self._set_busy(True)
-        self.app.run_thread(self._detect_worker, path, self.project_path)
+        self.app.run_thread(self._detect_worker, path, self.project_path, self.backup_dir())
 
-    def _detect_worker(self, path, proj_path):
+    def _detect_worker(self, path, proj_path, bdir=None):
         try:
-            cls = readers.detect(path)
-            archive = None if cls else archive_status_of(path)
-            loaded = None
-            if os.path.isfile(proj_path):
-                try:
-                    loaded = project_mod.Project.load(proj_path)
-                except Exception as e:
-                    self.app.post("p_log", "existing project file unreadable: %r" % e)
+            found = project_ops.detect_folder(path, proj_path, bdir)
+            for msg in found["log"]:
+                self.app.post("p_log", msg)
+            cls = found["reader"]
             self.app.post("p_detect", path, cls.name if cls else None,
-                          getattr(cls, "label", "") if cls else "", archive, loaded)
+                          getattr(cls, "label", "") if cls else "", found["archive"],
+                          found["project"], found["patched"])
         except Exception as e:
             self.app.post("p_error", "detect failed: %r" % e)
 
-    def _on_detect(self, path, name, label, archive, loaded):
+    def _on_detect(self, path, name, label, archive, loaded, patched=None):
         self._set_busy(False)
+        info = {"engine": name or ""}
+        if patched is not None:
+            info["patched"] = patched
+        self.app.games_touch(path, **info)
         self.reader_cls = readers.READERS.get(name) if name else None
         if name:
             self.v_engine.set("%s  (%s)" % (label or name, name))
             self.log.append("Detected %s in %s" % (name, path))
-        elif archive == "archive-encrypted":
-            self.v_engine.set("not readable")
-            self.warn.set("This game's data is in an encrypted archive. "
-                          "Extract it with an external tool first; the program does not decrypt archives.")
         else:
-            self.v_engine.set("unknown")
-            self.warn.set("No supported engine found in this folder "
-                          "(RPG Maker MV/MZ/VX/VXAce/XP, or extracted Wolf data).")
+            self.v_engine.set("not readable" if archive == "archive-encrypted" else "unknown")
+            self.warn.set(project_ops.no_reader_warning(archive))
         if loaded is not None:
             self.log.append("Loaded existing project (%d lines)." % len(loaded.lines))
             self._adopt(loaded)
@@ -302,6 +285,7 @@ class ProjectsPage(ttk.Frame):
         self.project_path = path
         self.v_proj.set(path)
         self.game_root = proj.root
+        self.app.games_touch(proj.root, engine=proj.engine)
         self.v_path.set(proj.root)
         self.reader_cls = readers.READERS.get(proj.engine)
         self.v_engine.set(proj.engine if self.reader_cls is None else
@@ -314,7 +298,12 @@ class ProjectsPage(ttk.Frame):
         self.app.set_status("project loaded: %d lines" % len(proj.lines))
 
     def _adopt(self, proj):
+        hit = runner.flag_refusals(proj)  # older runs accepted refusals as translations
         self.app.set_project(proj, self.project_path)
+        if hit:
+            self.log.append("Flagged %d line(s) where the model refused instead of "
+                            "translating. Review page, Status: kept." % len(hit))
+            self.save_project()
         self._summary()
         self._update_buttons()
 
@@ -357,44 +346,25 @@ class ProjectsPage(ttk.Frame):
         self.prog.config(mode="indeterminate")
         self.prog.start(12)
         self.app.run_thread(self._extract_worker, self.reader_cls, self.game_root,
-                            self.project_path, old)
+                            self.project_path, old, self.backup_dir())
 
-    def _extract_worker(self, cls, root, proj_path, old):
+    def _extract_worker(self, cls, root, proj_path, old, bdir=None):
         try:
-            reader = cls()
-            lines = reader.extract(root)
-            for fname, msg in getattr(reader, "warnings", []) or []:
-                self.app.post("p_log", "warning %s: %s" % (fname, msg))
-            kept = 0
-            if old is not None:   # carry translations over by stable id
-                prev = old.by_id()
-                for l in lines:
-                    o = prev.get(l.id)
-                    if o is not None and o.source == l.source and (o.translation or o.status != "new"):
-                        l.translation, l.status = o.translation, o.status
-                        l.flagged, l.note = o.flagged, o.note
-                        kept += 1
-            meta = dict(old.meta) if old is not None else {}
-            proj = project_mod.Project(root, cls.name, lines, meta)
-            os.makedirs(os.path.dirname(proj_path), exist_ok=True)
-            proj.save(proj_path)
-            self.app.post("p_log", "Extracted %d lines (%d kept from the previous project)."
-                          % (len(lines), kept))
+            proj, log = project_ops.extract_project(cls, root, proj_path, old, bdir)
+            for s in log:
+                self.app.post("p_log", s)
             self.app.post("p_loaded", proj_path, proj)
+        except project_ops.GamePatched as e:
+            self.app.post("p_error", str(e))
         except Exception as e:
             self.app.post("p_error", "extract failed: %r" % e)
 
     # ---------------------------------------------------------------- translate / re-translate
     def _prepare_run(self):
         prov = self.app.default_provider()
-        if not prov:
-            messagebox.showwarning("No provider", "Add a provider on the Providers page first.",
-                                   parent=self)
-            return None
-        if not prov.get("base_url") or not prov.get("model"):
-            messagebox.showwarning("Provider incomplete",
-                                   "'%s' needs a base URL and a model." % (prov.get("label") or prov["id"]),
-                                   parent=self)
+        problem = project_ops.provider_problem(prov)
+        if problem:
+            messagebox.showwarning(problem[0], problem[1], parent=self)
             return None
         return prov
 
@@ -414,9 +384,10 @@ class ProjectsPage(ttk.Frame):
         self.v_prog.set("starting… (concurrency %d, %s)" % (conc, prov.get("label") or prov["id"]))
         self._set_busy(True, flag)
         self.app.set_status("translating")
-        self.log.append("Translate: provider '%s', concurrency %d, fallbacks %d"
-                        % (prov.get("label") or prov["id"], conc, len(cfgs) - 1))
+        self.log.append(self._run_line("Translate", cfgs, conc))
         self.app.run_thread(self._translate_worker, proj, cfgs, conc, path, flag)
+
+    _run_line = staticmethod(project_ops.run_line)
 
     def _translate_worker(self, proj, cfgs, conc, path, flag):
         post = self.app.post
@@ -426,7 +397,8 @@ class ProjectsPage(ttk.Frame):
                 proj, cfgs, core.load_glossary(), project_path=path, concurrency=conc,
                 batch_size=s["batch_size"], context_k=s["context_window"],
                 on_progress=lambda d, t, c: post("p_progress", d, t, dict(c)),
-                on_line=lambda l: post("p_line", l.id), stop_flag=flag)
+                on_line=lambda l: post("p_line", l.id), stop_flag=flag,
+                on_name=lambda *a: post("p_names", *a))
             post("p_done", "translate", summ)
         except Exception as e:
             post("p_error", "translate failed: %r" % e)
@@ -446,6 +418,7 @@ class ProjectsPage(ttk.Frame):
         self.prog.config(mode="indeterminate")
         self.prog.start(12)
         self.v_prog.set("re-translating %d line(s)…" % len(ids))
+        self.log.append(self._run_line("Re-translate %d line(s)" % len(ids), cfgs))
         self._set_busy(True, flag)
         self.app.run_thread(self._retranslate_worker, self.project, ids, cfgs,
                             self.project_path, flag)
@@ -479,6 +452,17 @@ class ProjectsPage(ttk.Frame):
                counts.get("ok", 0), counts.get("kept", 0), counts.get("failed", 0),
                counts.get("skipped", 0), eta))
 
+    def _on_names(self, done, total, name, tr):
+        """The step before the first batch: one request per distinct speaker name."""
+        self.prog.config(maximum=total, value=done)
+        eta = ""
+        if done:
+            eta = " · ETA %s" % fmt_eta((total - done) * (time.time() - self.t0) / done)
+        self.v_prog.set("speaker names %d/%d%s%s" % (
+            done, total, " · %s → %s" % (name, tr or "(failed)") if name else "", eta))
+        if done == total:
+            self.t0 = time.time()  # batches start now; do not count the names in their ETA
+
     def _on_line(self, line_id):
         self._line_ids.append(line_id)
 
@@ -493,21 +477,24 @@ class ProjectsPage(ttk.Frame):
         self.prog.config(mode="determinate", maximum=100, value=100)
         self._set_busy(False)
         self._summary()
-        if kind == "translate":
-            msg = ("%s · ok %d · kept %d · failed %d · skipped %d · protected %d · %s"
-                   % ("STOPPED" if res.get("stopped") else "done", res["ok"], res["kept"],
-                      res["failed"], res["skipped"], res["protected"],
-                      fmt_eta(res.get("elapsed", 0))))
-        elif kind == "retranslate":
-            msg = ("re-translate %s · ok %d · kept %d · failed %d · skipped %d"
-                   % ("STOPPED" if res.get("stopped") else "done", res["ok"], res["kept"],
-                      res["failed"], res["skipped"]))
+        if kind in ("translate", "retranslate"):
+            msg = done_text(kind, res)
         elif kind == "patch":
-            msg = "patch: %s, %d file(s)" % (res.get("status", "?"), len(res.get("files", [])))
+            msg = done_text(kind, res)
+            if res.get("status") == "applied" and self.game_root:
+                self.app.games_touch(self.game_root, patched=True)
         else:
-            msg = "rolled back %d file(s)" % res
+            msg = done_text(kind, res)
+            if self.game_root:
+                self.app.games_touch(self.game_root, patched=False)
         self.v_prog.set(msg)
         self.log.append(msg)
+        if kind in ("translate", "retranslate"):
+            for who, n in sorted((res.get("by") or {}).items()):
+                self.log.append("  by %s: %d" % (who, n))
+            ids = set(res.get("kept_ids") or ())
+            if ids and self.project:
+                self.log.append(kept_text([l for l in self.project.lines if l.id in ids]))
         self.app.set_status(msg)
 
     def _on_error(self, msg):
@@ -521,11 +508,7 @@ class ProjectsPage(ttk.Frame):
 
     # ---------------------------------------------------------------- patch / rollback
     def backup_dir(self):
-        b = (self.app.settings.get("backups_dir") or "").strip()
-        if not b or not self.game_root:
-            return None   # patcher default: <game>\_rpgt_backups
-        tag = hashlib.sha1(os.path.abspath(self.game_root).lower().encode("utf-8")).hexdigest()[:6]
-        return os.path.join(b, "%s-%s" % (os.path.basename(self.game_root.rstrip("\\/")) or "game", tag))
+        return project_ops.backup_dir(self.app.settings, self.game_root)
 
     def _shown_backup_dir(self):
         return self.backup_dir() or os.path.join(os.path.abspath(self.game_root), patcher.BACKUP_DIRNAME)

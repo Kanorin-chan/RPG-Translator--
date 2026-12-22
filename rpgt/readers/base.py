@@ -21,6 +21,12 @@ class Reader:
         """Return list[project.Line] in play order (order=0..n-1). Never writes."""
         raise NotImplementedError
 
+    def coverage(self, root, lines):
+        """Japanese text in the RAW files that no line covers, found without using extract()'s
+        own list of places: [(where, count, example, may_be_drawn)], biggest first. None when
+        this engine has no such check."""
+        return None
+
     def apply(self, root, out_root, lines):
         """Write patched copies of ONLY the files that have translated lines into
         `out_root` (same relative layout as `root`). Never modify `root`.
