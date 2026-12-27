@@ -4,6 +4,7 @@
 // esc()/textContent. While a game plays, refreshes from live.line run at most every REFRESH_MS.
 import { call, on } from '../api.js';
 import { $, errText, esc, langAttr, num, svg, throttle, trLang } from '../dom.js';
+import { linesChanged, onLinesChanged, setOpenLine } from '../openline.js';
 import { go, registerPage } from '../router.js';
 import { applyRunLock, getState, onLive, onState, playBlocked, setExe, showFolder, targetCode, toast } from '../shell.js';
 import { confirmDialog, menu } from '../modal.js';
@@ -231,7 +232,7 @@ let el = {};
 let seenRoot = null;
 let rows = [];                 // loaded rows
 let total = 0;
-let counts = { all: 0, kept: 0, edited: 0 };
+let counts = { all: 0, kept: 0, edited: 0, offlist: 0 };
 let offline = false;
 let loading = false;
 let loadErr = '';
@@ -244,7 +245,12 @@ const lsVisible = () => ls && ls.section.classList.contains('on');
 const later = (k, fn, ms = 250) => { clearTimeout(timers[k]); timers[k] = setTimeout(fn, ms); };
 const target = () => getState().settings.target_language;
 
+// words of the word list this line does not follow (drawer)
+const OFFW = (off) => (off && off.length ? `<div class="offw"><span>Word list: <span lang="ja">${esc(off.join('、'))}</span></span>` +
+  '<button class="btn sm" data-run data-act="fine" title="Right without the word: stop listing this line">This is fine</button></div>' : '');
+
 function chipFor(r) {
+  if (r.off && r.off.length) return `<span class="chip peony" title="Word list: ${esc(r.off.join('、'))}">off-list</span>`;
   if (r.kept) return `<span class="chip amber" title="${esc(r.reason)}">${esc(r.reason || 'kept')}</span>`;
   if (r.edited) return '<span class="chip">edited</span>';
   return '<span class="chip">ok</span>';
@@ -270,7 +276,7 @@ function paintRows() {
 }
 
 function paintChips() {
-  const L = [['all', 'All', counts.all], ['kept', 'Kept', counts.kept], ['edited', 'Edited', counts.edited]];
+  const L = [['all', 'All', counts.all], ['kept', 'Kept', counts.kept], ['edited', 'Edited', counts.edited], ['offlist', 'Off-list', counts.offlist]];
   el.chips.innerHTML = L.map(([k, l, n]) =>
     `<button class="chip${k === 'kept' ? ' amber' : ''}${filter === k ? ' sel' : ''}" data-filter="${k}">${l}${k !== 'all' ? ` ${num(n)}` : ''}</button>`).join('');
   ls.setSub(counts.all ? `${num(counts.all)} line${counts.all === 1 ? '' : 's'} translated live` : '');
@@ -322,21 +328,23 @@ function reload() {
 
 // ---- drawer
 function drawerEmpty() {
+  setOpenLine(null);
   el.drawer.innerHTML = '<div class="multi">Pick a line to see it here.</div>';
 }
 
 function openDrawer() {
   const r = rows.find((x) => x.source === active);
   if (!r) return drawerEmpty();
+  setOpenLine({ key: r.source, label: `"${r.source}" is open` });
   const chip = r.kept ? '<span class="chip amber">Kept</span>' : r.edited ? '<span class="chip">Edited</span>' : '<span class="chip jade">ok</span>';
   el.drawer.innerHTML = `<div class="hd"><b>Line ${rows.indexOf(r) + 1}</b>${chip}</div>` +
     (r.kept && r.reason ? `<div class="note2" style="color:var(--amber)">${esc(r.reason)}</div>` : '') +
     `<div class="sec"><label>Original</label><div class="box"${langAttr(r.source)}>${esc(r.source)}</div></div>` +
-    '<div class="sec"><label>Translation, shown in the game</label><textarea class="box edit" rows="4" data-edit></textarea></div>' +
+    '<div class="sec"><label>Translation, shown in the game</label><textarea class="box edit" rows="4" data-edit></textarea></div>' + OFFW(r.off) +
     '<div class="note2">An edit shows the next time this line appears in the game.</div>' +
     '<div class="foot"><button class="btn primary" data-run data-act="save">Save</button></div>';
   const ta = $('[data-edit]', el.drawer);
-  ta.value = r.translation;
+  ta.value = ta.defaultValue = r.translation;
   ta.lang = targetCode();     // what is typed here is the target language
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveRow(); }
@@ -350,7 +358,7 @@ async function saveRow() {
   if (!r || !ta) return;
   try {
     const res = await call('save_seen', seenRoot, r.source, ta.value);
-    Object.assign(r, { translation: res.translation, edited: true, kept: false, reason: '' });
+    Object.assign(r, { translation: res.translation, edited: true, kept: false, reason: '', off: res.off || [] });
     toast(res.posted ? 'Saved' : 'Saved to the game file. The live server is off, so it takes effect when it starts.', res.posted ? 'ok' : 'info', res.posted ? 2500 : 6000);
     paintRows();
     openDrawer();
@@ -358,6 +366,16 @@ async function saveRow() {
   } catch (e) {
     toast(errText(e), 'error');
   }
+}
+
+async function fine() {
+  const r = rows.find((x) => x.source === active);
+  try {
+    for (const w of r.off) await call('words_fine', w, [r.source]);
+  } catch (e) {
+    toast(errText(e), 'error');
+  }
+  linesChanged();
 }
 
 // ---- Replace all
@@ -412,6 +430,14 @@ function afterBulk() {
   setTimeout(() => { if (keep === active) openDrawer(); }, 120);
 }
 
+// the helper changed lines: read them again, keep the open one and what is typed in it
+async function again() {
+  loading = false;
+  await loadMore(true);
+  const ta = $('[data-edit]', el.drawer);
+  if (active && !(ta && ta.value !== ta.defaultValue)) openDrawer();
+}
+
 function buildLines() {
   ls.el.style.display = 'flex';
   ls.el.style.flexDirection = 'column';
@@ -453,6 +479,7 @@ function wireLines() {
     if (!t || t.disabled) return;
     if (t.dataset.act === 'replace') replaceAll();
     else if (t.dataset.act === 'save') saveRow();
+    else if (t.dataset.act === 'fine') fine();
   });
 }
 
@@ -470,6 +497,7 @@ registerPage('u-lines', {
     wireLines();
     applyRunLock(ls.el);
     on('live.line', () => refreshCounts());
+    onLinesChanged(() => { if (lsVisible()) again(); });
   },
   show() {
     el.find.lang = el.repl.lang = targetCode();   // Settings may have changed it
@@ -480,7 +508,7 @@ registerPage('u-lines', {
       el.text.value = el.find.value = el.repl.value = '';
       el.hits.textContent = '';
       drawerEmpty();
-      counts = { all: 0, kept: 0, edited: 0 };
+      counts = { all: 0, kept: 0, edited: 0, offlist: 0 };
     }
     paintChips();
     reload();

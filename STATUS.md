@@ -21,6 +21,22 @@
 > drag-and-drop of folders/files not tried live; XUnity reload-on-change (a Lines seen edit showing in a running game) not tried.
 > The Tk UI is not deleted: that waits for Kano's yes (Task 16 steps 2-3).
 
+> **2026-12-22 word list per game + helper chat.** Spec: `docs/superpowers/specs/2026-12-22-word-list-and-helper-design.md`.
+> `terms.py` the list, `<game>/_rpgt/terms.json`: `for_lang(root, lang)`, `words(root, lang)`, `put(...)`, `remove`, `set_fine`,
+> `off_list(entries, source, translation, key)`, `candidates(items, known)` · `core.match_words(words, text)` longest match first;
+> prompts carry only the words that occur in the batch · `wordfix.py` `plan(lines, entries, only, include_edited, skip)`,
+> `apply_swaps`, `snapshot`/`seal`/`restore` (undo) · `runner.run_project(..., words=)`, `retranslate_lines(..., words=, accept=)` ·
+> `tool_chat.ask(provider, system, messages, tools)` native tool calling (OpenAI style, Anthropic) or JSON-in-text ·
+> `helper.py` menu + loop `run_turn(...)` · `web/api_words.py`, `web/api_helper.py` · `ui/js/helper.js`, `helper_words.js`, `openline.js`.
+> Unity: `unity/active_game.py` (`data/live_game.json`, written on Play) tells the live server whose list to use; its cache key
+> includes the words. A game started outside the app gets no list.
+> **Verified:** unit tests (all with a fake model); browser check on the dev stub; one real run on a made-up 10-line project with a
+> llama.cpp Gemma: `find_lines` then `propose_words` by native tools, 5 lines swapped, undo exact, re-translation follows the
+> word (about 11 s a line when the provider thinks on retries), "Find names and items" proposes; the real window starts.
+> Known small gaps: end of `docs/superpowers/plans/2026-12-22-word-list-and-helper.md`.
+> **NOT verified:** a real game's project,
+> the bubble used by hand in the real window, words inside a running Unity game, agents and Anthropic as the helper's model.
+
 ### Parity checklist (anti-goals of the UI-revamp spec; found in `rpgt/web/ui/js`, 2026-12-21)
 
 | Function | Where in the new UI |

@@ -15,6 +15,8 @@ Reads a game's own files, translates the text with a language model you choose
 (a local one by default), checks every line, and patches the game with a backup
 you can roll back. Unity games are translated live through XUnity.
 
+![The library: every game you have opened, with progress and Play](docs/screenshots/library.png)
+
 > **Priority: completeness and precision of the translation, not speed.**
 > Every line is validated. Lines the model gets wrong are kept as the original
 > and flagged for you in a review list, never silently shipped.
@@ -29,6 +31,11 @@ you can roll back. Unity games are translated live through XUnity.
   once, then kept as the original and flagged.
 - **Review list.** Browse every line, flag lines, multi-select and re-translate
   them, each with its own few lines of context. Edit by hand; edits are protected.
+- **A word list per game.** Fix how a name, item or place is translated once, and it goes
+  into every later request for that game. Lines that do not follow the list can be found
+  and fixed, with undo.
+- **A small helper chat.** Tell it "先輩 should be 前輩" and it shows how many lines are
+  affected. It only proposes; nothing changes until you click.
 - **Safe patching.** Staged write, verification, timestamped backup, manifest,
   one-click rollback. The game is untouched if any step fails.
 - **Any provider.** OpenAI-compatible or Anthropic-style APIs, local (LM Studio,
@@ -43,7 +50,14 @@ you can roll back. Unity games are translated live through XUnity.
 
 ## The app
 
-A desktop window (pywebview, drawn with Edge WebView2) in the style of LM Studio:
+A desktop window (pywebview, drawn with Edge WebView2) in the style of LM Studio.
+The screenshots use made-up sample games.
+
+| Overview: extract, patch, roll back | Review: why a line was kept, and the rejected answer |
+|---|---|
+| ![Overview page](docs/screenshots/overview.png) | ![Review page](docs/screenshots/review.png) |
+
+![The helper proposing a word fix](docs/screenshots/helper.png)
 
 - **Library**: every game you have opened, as a grid, compact grid or list, with
   progress, patched state and *Play* (starts the game's own `.exe`).
@@ -51,7 +65,11 @@ A desktop window (pywebview, drawn with Edge WebView2) in the style of LM Studio
   it could not reach) and Patch (backups, roll back). *Translate* shows lines as they
   finish and a log with three levels: Full (every line), Normal, Less. *Review* is the
   line list with filters, *Replace all* + *Undo* (exact text, never inside codes),
-  the rejected answer of a kept line and *Use this answer*.
+  the rejected answer of a kept line and *Use this answer*. The *Off-list* filter shows
+  lines that do not follow the game's word list.
+- **Helper** (round button, bottom right): *Chat* looks lines up and proposes fixes as cards
+  you accept or cancel; *Words* is the game's word list, which you can edit without a model.
+  The chat belongs to the open game and is cleared when you switch.
 - **Providers**, **Live server**, **MTool export**, **Settings** in the sidebar.
 - Drop a game folder, its `.exe`, a `project.json` or an MTool export anywhere.
 - The UI is drawn at 1280×720 and scales with the window (corner drag, 16:9 kept).
@@ -133,6 +151,8 @@ rpgt/
   readers/                   one module per engine (rpgmmv, rpgmruby, wolf)
   ui_logic.py, project_ops.py, ui_state.py, library.py, runlog.py
                              logic shared by both UIs (filters, extract, settings, games list)
+  terms.py, wordfix.py       word list per game; finding, fixing and undoing off-list lines
+  helper.py, tool_chat.py    the helper chat and its tool calls
   web/                       the new UI: app.py (window), api_*.py (what the page calls),
                              jobs/events/livesrv/winsize, ui/ (HTML, CSS, JS, fonts)
   gui/                       the classic Tkinter program
@@ -164,6 +184,8 @@ fixtures. Compatibility with real games is tracked in the table above.
 - The new window is tested (unit tests, a browser harness, the API on a real project) but
   has not yet been used end to end on a real game; that check comes before the classic UI
   is removed.
+- The word list and helper are new: checked with unit tests and one made-up project on a local
+  model, not yet on a real game. A Unity game started outside the app does not get its list.
 - Unity TextMeshPro fonts: some Traditional-only glyphs can render as boxes.
 - Quality depends on the model. Small local models make more mistakes; the review
   list is there for that.

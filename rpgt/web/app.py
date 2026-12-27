@@ -10,7 +10,7 @@ import threading
 import time
 
 from rpgt import core, readers, ui_state
-from rpgt.unity import install_game
+from rpgt.unity import active_game, install_game
 from rpgt.web import winsize
 from rpgt.web.api import Api, ApiError
 from rpgt.web.events import EventBus
@@ -322,6 +322,7 @@ def run(smoke=None) -> None:
         smoke = os.environ.get("RPGT_WEB_SMOKE") == "1"
     logging.getLogger("pywebview").addFilter(ApiErrorQuiet())
     dialogs = PywebviewDialogs(webview.FileDialog)
+    active_game.clear()     # left behind by a session that did not see its game close
     app = App(dialogs)
     saved = ui_state.web_window_size(ui_state.load_ui_state())
     x, y, width, height = winsize.start_window(saved, winsize.primary_work_area())

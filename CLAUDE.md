@@ -58,7 +58,7 @@ means it agreed with itself.
 - **Stack:** Python 3, stdlib only + `tkinterdnd2` (UI). No venv, no packaging.
 - **Always run with `PYTHONUTF8=1`.** CJK breaks otherwise. Never hand-test CJK
   through curl-from-Git-Bash — it mangles the argv.
-- **Layout (2026-10-21):** all code is the `rpgt/` package (`core`, `providers`, `runner`, `patcher`, `library`, `project_ops`, `ui_logic`, `ui_state`, `runlog`, `readers/`, `web/` (new pywebview UI), `gui/` (classic Tk UI), `unity/`, `mtool/`); tests in `tests/`. Older docs and STATUS.md name flat files such as `core.py`, `server.py`, `ui.py`: add `rpgt/`, `rpgt/unity/`, `rpgt/gui/app.py` in front.
+- **Layout (2026-10-21):** all code is the `rpgt/` package (`core`, `providers`, `runner`, `patcher`, `library`, `project_ops`, `ui_logic`, `ui_state`, `runlog`, `terms`, `wordfix`, `tool_chat`, `helper`, `readers/`, `web/` (new pywebview UI), `gui/` (classic Tk UI), `unity/`, `mtool/`); tests in `tests/`. Older docs and STATUS.md name flat files such as `core.py`, `server.py`, `ui.py`: add `rpgt/`, `rpgt/unity/`, `rpgt/gui/app.py` in front.
 - **Run it:** `run-ui.bat` = `py -3.14 -m rpgt.web` (new UI) · `run-ui-classic.bat` = `python -m rpgt.gui` (old Tk UI) · `run-server.bat` = `python -m rpgt.unity.server` (live server only).
 - **The brain is external:** local LLM at `http://127.0.0.1:8123/v1/chat/completions`,
   model `gemma4-12b-qat-uncensored-hauhaucs-balanced`, **thinking off by default**

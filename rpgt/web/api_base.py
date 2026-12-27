@@ -70,9 +70,11 @@ class ApiBase:
         if cur and cur.get("kind") == "unity":
             raise ApiError(UNITY_RUNNING)
 
-    def _run_setup(self):
-        """(provider, cfgs, concurrency) for a model run, or ApiError."""
-        self._require_no_unity()
+    def _run_setup(self, unity_ok=False):
+        """(provider, cfgs, concurrency) for a model run, or ApiError. unity_ok: a single short
+        request, allowed while a Unity game uses the model."""
+        if not unity_ok:
+            self._require_no_unity()
         items = providers.load_providers()
         prov = project_ops.default_provider(self._settings, items)
         problem = project_ops.provider_problem(prov)

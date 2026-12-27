@@ -49,9 +49,9 @@ class TestReview(ReviewCase):
         r = self.api.review_lines()
         self.assertEqual((r["total"], len(r["rows"])), (13000, 200))
         self.assertEqual(r["counts"], {"all": 13000, "kept": 2600, "edited": 2600, "new": 2600,
-                                       "flagged": len([i for i in range(13000) if i % 7 == 0])})
+                                       "flagged": len([i for i in range(13000) if i % 7 == 0]), "offlist": 0})
         self.assertEqual(list(r["rows"][0]), ["id", "n", "scene", "speaker", "source",
-                                              "translation", "status", "why", "flagged"])
+                                              "translation", "status", "why", "flagged", "off"])
         self.assertEqual(r["rows"][0]["n"], 1)
         r = self.api.review_lines(offset=12900)
         self.assertEqual(len(r["rows"]), 100)

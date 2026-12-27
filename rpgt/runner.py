@@ -161,7 +161,7 @@ def _translate_name(cfgs, glossary, mode, raw, temp):
         return glossary[raw]
     if not core.CJK_RE.search(core.CODE_RE.sub("", raw)):
         return raw  # only codes / no Japanese text: nothing to translate
-    msg = (core.glossary_block(glossary)
+    msg = (core.glossary_block(core.relevant_words(glossary, [raw]))
            + _NAME_INSTR % cfgs[0].get("target_language", "Traditional Chinese") + raw)
     for t in (temp, float(cfgs[0].get("retry_temperature", 0.2))):
         try:
@@ -177,14 +177,30 @@ def _translate_name(cfgs, glossary, mode, raw, temp):
     return None
 
 
+def same_language(project, name):
+    """The project's translations are in `name`'s language (no record: taken to be)."""
+    return (project.meta.get("target_language") or name) == name
+
+
+def _prompt_words(project, glossary, words, language):
+    """What prompts may use: shared glossary, then translated names, then the game's own words."""
+    names = (project.meta.get("names") or {}) if same_language(project, language) else {}
+    usable = {k: v for k, v in names.items()
+              if len(k) > 1 and v and v != k and not core.CODE_RE.search(k + v)}
+    return core.merge_words({**glossary, **usable}, words)
+
+
 NAMES_SAVE_EVERY = 20  # a big game has hundreds of names; a crash must not lose them
 
 
 def _ensure_names(project, lines, cfgs, glossary, mode, temp, stopping=lambda: False,
-                  on_name=None, save=lambda: None):
+                  on_name=None, save=lambda: None, words=None):
     """Fill project.meta["names"] for the speakers of `lines`, then copy the map onto
     every named line's locator["speaker_tr"] (read by the reader's apply())."""
     names = project.meta.setdefault("names", {})
+    speakers = {l.speaker for l in lines}
+    names.update({k: v for k, v in (words or {}).items() if k in names or k in speakers})
+    glossary = core.merge_words(glossary, words)
     # only names the reader can write back: a tag in the message, or a name box of its own
     named = lambda l: l.speaker and (l.locator.get("tag") or l.locator.get("namebox"))
     lines = [l for l in lines if named(l)]
@@ -211,8 +227,8 @@ def _ensure_names(project, lines, cfgs, glossary, mode, temp, stopping=lambda: F
 # --------------------------------------------------------------------------- #
 def run_project(project, cfgs, glossary, *, project_path=None, concurrency=1,
                 batch_size=None, context_k=None, only_ids=None, force=False,
-                on_progress=None, on_line=None, stop_flag=None, on_name=None):
-    """on_name(done, total, name, translation) reports the speaker-name step, which runs
+                on_progress=None, on_line=None, stop_flag=None, on_name=None, words=None):
+    """words: the game's own word list {Japanese: translation}. on_name(done, total, name, translation) reports the speaker-name step, which runs
     before the first batch."""
     if not cfgs:
         raise ValueError("cfgs must hold at least one cfg")
@@ -230,6 +246,15 @@ def run_project(project, cfgs, glossary, *, project_path=None, concurrency=1,
     save_every = max(1, int(cfg0.get("save_every_batches", 5)))
     concurrency = max(1, int(concurrency or 1))
     only = set(only_ids) if only_ids is not None else None
+    language = cfg0.get("target_language") or ""
+    before = project.meta.get("target_language"), project.meta.get("names") or {}
+    switched = not same_language(project, language)
+    if switched:       # each language keeps its own names
+        kept = project.meta.setdefault("names_by_language", {})
+        kept[before[0]] = before[1]
+        project.meta["names"] = kept.pop(language, {})
+    if language:
+        project.meta["target_language"] = language
     t0 = time.time()
 
     counts = {"ok": 0, "kept": 0, "skipped": 0, "failed": 0, "protected": 0}
@@ -313,7 +338,8 @@ def run_project(project, cfgs, glossary, *, project_path=None, concurrency=1,
     # Names first, single-threaded: one call per distinct name, shared by every scene.
     # Lines already done count too: their message can be ok while the name never was.
     _ensure_names(project, [l for l in project.lines if only is None or l.id in only],
-                  cfgs, glossary, mode, temp, stopping, on_name, save)
+                  cfgs, glossary, mode, temp, stopping, on_name, save, words)
+    glossary = _prompt_words(project, glossary, words, language)   # do_scene reads this one
 
     if concurrency == 1:
         for item in plan:
@@ -322,6 +348,12 @@ def run_project(project, cfgs, glossary, *, project_path=None, concurrency=1,
         with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as ex:
             list(ex.map(guarded, plan))
 
+    if switched and not counts["ok"] + counts["kept"]:      # no answer at all: the project stays in its language
+        kept[language] = project.meta["names"]
+        project.meta["target_language"], project.meta["names"] = before[0], kept.pop(before[0])
+        for l in project.lines:
+            if l.speaker in before[1] and "speaker_tr" in l.locator:
+                l.locator["speaker_tr"] = before[1][l.speaker]
     save()
     return {
         "ok": counts["ok"], "kept": counts["kept"], "skipped": counts["skipped"],
@@ -337,10 +369,12 @@ def run_project(project, cfgs, glossary, *, project_path=None, concurrency=1,
 # retranslate_lines
 # --------------------------------------------------------------------------- #
 def retranslate_lines(project, line_ids, cfgs, glossary, *, context_k=None,
-                      project_path=None, on_line=None, stop_flag=None):
+                      project_path=None, on_line=None, stop_flag=None, words=None, accept=None):
     """Translate each selected line ALONE, with the lines before it in play order as
     reference. Runs in play order, so a selected line's context already holds the
-    fresh translation of a selected neighbour -- but no prompt ever holds two targets."""
+    fresh translation of a selected neighbour -- but no prompt ever holds two targets.
+    With accept(line, text) -> bool, a line changes only when its answer passes the checks and
+    is accepted; the others stay exactly as they were ("not_fixed" holds their ids)."""
     if not cfgs:
         raise ValueError("cfgs must hold at least one cfg")
     cfg0 = cfgs[0]
@@ -353,8 +387,9 @@ def retranslate_lines(project, line_ids, cfgs, glossary, *, context_k=None,
     t0 = time.time()
     counts = {"ok": 0, "kept": 0, "skipped": 0, "failed": 0, "missing": 0}
     by_counts = {}
-    kept_ids = []
+    kept_ids, not_fixed = [], []
     stopped = False
+    language = cfg0.get("target_language") or ""
 
     by_id = project.by_id()
     picked = []
@@ -365,26 +400,35 @@ def retranslate_lines(project, line_ids, cfgs, glossary, *, context_k=None,
             counts["missing"] += 1
     picked.sort(key=lambda l: l.order)
 
-    _ensure_names(project, picked, cfgs, glossary, mode, temp)
+    if same_language(project, language):
+        _ensure_names(project, picked, cfgs, glossary, mode, temp, words=words)
+    glossary = _prompt_words(project, glossary, words, language)
     for l in picked:
         if stop_flag is not None and stop_flag.is_set():
             stopped = True
             break
         if not core.should_translate(l.source, mode, origin="extracted", kind=l.kind):
-            l.status, l.flagged, l.note = "skipped", False, ""
-            counts["skipped"] += 1
+            if accept is not None:
+                not_fixed.append(l.id)
+            else:
+                l.status, l.flagged, l.note = "skipped", False, ""
+                counts["skipped"] += 1
         else:
             ctx = _ctx_arg(project.context_before(l, context_k)) if context_k > 0 else None
             res = _solo(cfgs, glossary, mode, l.source, ctx, temp)
-            _apply(l, res)
-            counts[res[0]] += 1
-            _tally(by_counts, res)
-            if res[0] == "kept":
-                kept_ids.append(l.id)
+            if accept is not None and not (res[0] == "ok" and accept(l, res[1])):
+                not_fixed.append(l.id)
+            else:
+                _apply(l, res)
+                counts[res[0]] += 1
+                _tally(by_counts, res)
+                if res[0] == "kept":
+                    kept_ids.append(l.id)
         if on_line is not None:
             on_line(l)
 
     if project_path:
         project.save(project_path)
-    counts.update(stopped=stopped, elapsed=time.time() - t0, by=by_counts, kept_ids=kept_ids)
+    counts.update(stopped=stopped, elapsed=time.time() - t0, by=by_counts, kept_ids=kept_ids,
+                  not_fixed=not_fixed)
     return counts

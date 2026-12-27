@@ -24,13 +24,15 @@ Endpoints:
     GET /  or  /health                            -> "ok"
     GET /stats                                    -> JSON counters
     GET /failures                                 -> JSON, last 50 failed lines
-    POST /cache {"to","source","translation"}     -> edit a cache entry (or a JSON list of them)
+    POST /cache {"to","source","translation"}     -> edit a cache entry (or a JSON list of them);
+        optional "root": the game it is for (its word list is part of the key)
         only application/json, no Origin header (no browser page), body <= CACHE_POST_MAX
 """
 
 import argparse
 import collections
 import datetime
+import hashlib
 import json
 import os
 import threading
@@ -40,7 +42,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from rpgt import core
 from rpgt import providers
+from rpgt import terms
 from rpgt import unity
+from rpgt.unity import active_game
 
 from rpgt import paths
 os.makedirs(paths.DATA_DIR, exist_ok=True)
@@ -88,9 +92,47 @@ def _reset_stats():
         _failures.clear()
 
 
-def _cache_key(to_code, text):
-    """Cache is keyed by "to|text" ONLY (see translate_one)."""
-    return "%s|%s" % (to_code or "", text)
+def _cache_key(to_code, text, words=None):
+    """ "to|text" (see translate_one). A line holding words of the game's list also carries a hash
+    of those pairs: other games never get it, and a changed word makes the old answer miss."""
+    found = core.match_words(words, text) if words else []
+    if not found:
+        return "%s|%s" % (to_code or "", text)
+    pairs = json.dumps([[w, words[w]] for w in sorted(found)], ensure_ascii=False)
+    return "%s#%s|%s" % (to_code or "", hashlib.sha1(pairs.encode("utf-8")).hexdigest()[:10], text)
+
+
+# --- the playing game's word list ----------------------------------------------
+_words = {}          # (root, to) -> (file stamp, {Japanese: translation})
+_words_lock = threading.Lock()
+_last_game = ""
+
+
+def _words_for(root, to_code):
+    """That game's list for one language; read again when the file changed."""
+    if not root:
+        return {}
+    try:
+        st = os.stat(terms.path_for(root))
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    with _words_lock:
+        have = _words.get((root, to_code))
+        if have is None or have[0] != stamp:
+            have = _words[(root, to_code)] = (stamp, terms.words(root, to_code))
+        return have[1]
+
+
+def _active_words(to_code):
+    """The playing game's list. A different game also starts with no earlier dialogue."""
+    global _last_game
+    root = active_game.read()
+    with _ctx_lock:
+        if root != _last_game:
+            _last_game = root
+            _ctx_window.clear()
+    return _words_for(root, to_code)
 
 
 def _stats_snapshot():
@@ -175,7 +217,8 @@ def translate_one(from_code, to_code, text):
     # key, so the hit rate stays high. Tradeoff: a cache HIT returns the stored
     # translation verbatim and ignores the current rolling context; context only
     # improves the FIRST translation of each unique line, repeats stay instant.
-    key = _cache_key(to_code, text)
+    words = _active_words(to_code)
+    key = _cache_key(to_code, text, words)
 
     # cache hit?
     with _cache_lock:
@@ -207,7 +250,7 @@ def translate_one(from_code, to_code, text):
     t0 = time.time()
     try:
         result, status, reason, rejected = core.translate_text_ex(
-            req_cfg, GLOSSARY, text, mode="dynamic", context=context
+            req_cfg, core.merge_words(GLOSSARY, words), text, mode="dynamic", context=context
         )
     except Exception as e:  # absolute belt-and-suspenders — never 500
         core.log_failure(text, "<server error: %r>" % e, "server_exception")
@@ -289,18 +332,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("empty list")
             edits = []
             for it in items:
-                to, src, tr = it["to"], it["source"], it["translation"]
-                if not all(isinstance(v, str) for v in (to, src, tr)) or not src:
+                to, src, tr, root = it["to"], it["source"], it["translation"], it.get("root", "")
+                if not all(isinstance(v, str) for v in (to, src, tr, root)) or not src:
                     raise ValueError("fields must be strings, source non-empty")
-                edits.append((to, src, tr))
+                edits.append((_cache_key(to, src, _words_for(root, to)), tr))
         except (ValueError, KeyError, TypeError, UnicodeDecodeError) as e:
             self._send_text("bad request: need JSON {to, source, translation} or a list of "
                             "them (%s)" % e, 400)
             return
         global _dirty_since_save
         with _cache_lock:
-            for to, src, tr in edits:
-                _cache[_cache_key(to, src)] = tr
+            for key, tr in edits:
+                _cache[key] = tr
             _dirty_since_save += len(edits)
         _save_cache(force=True)
         self._send_json({"ok": True, "n": len(edits)})

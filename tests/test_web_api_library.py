@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from rpgt import library, project_ops, ui_state
+from rpgt import library, paths, project_ops, ui_state
 from rpgt.readers import rpgmmv
 from rpgt.web import api_library
 from rpgt.web.api import Api, ApiError
@@ -73,6 +73,9 @@ class ApiCase(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self._env = mock.patch.dict(os.environ, {"APPDATA": self.tmp})
         self._env.start()
+        data = mock.patch.object(paths, "DATA_DIR", os.path.join(self.tmp, "data"))
+        data.start()
+        self.addCleanup(data.stop)
         self.bus = EventBus()
         self.dialogs = FakeDialogs()
         self.api = self.new_api()

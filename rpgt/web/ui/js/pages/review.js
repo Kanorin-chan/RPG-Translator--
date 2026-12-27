@@ -3,6 +3,7 @@
 // the rows on screen (plus a few) are in the DOM. Game text always goes through esc()/textContent.
 import { call, on } from '../api.js';
 import { $, esc, errText, langAttr, num, svg, trLang } from '../dom.js';
+import { linesChanged, onLinesChanged, setOpenLine } from '../openline.js';
 import { go, registerPage } from '../router.js';
 import { applyRunLock, getState, onState, setNavCount, targetCode, toast } from '../shell.js';
 import { confirmDialog } from '../modal.js';
@@ -11,7 +12,7 @@ const ROW = 74;          // px, matches .rows .r in app.css
 const PAGE = 200;
 const KEEP_PAGES = 5;    // pages kept on each side of the one in view
 const OVERSCAN = 8;
-const STATUSES = ['all', 'kept', 'edited', 'new', 'flagged'];
+const STATUSES = ['all', 'kept', 'edited', 'new', 'flagged', 'offlist'];
 const STATUS_MAP = { ok: 'ok', kept: 'kept', new: 'new', skipped: 'skipped' };
 
 let ctx = null;
@@ -40,7 +41,13 @@ const later = (key, fn, ms = 250) => {
 };
 
 // ------------------------------------------------------------------ list
+// words of the word list this line does not follow (drawer)
+const OFFW = (off) => (off && off.length ? `<div class="offw"><span>Word list: <span lang="ja">${esc(off.join('、'))}</span></span>` +
+  '<button class="btn sm" data-run data-d="fine" title="Right without the word: stop listing this line">This is fine</button></div>' : '');
 function chipFor(r) {
+  if (r.off && r.off.length && r.status !== 'flagged') {
+    return `<span class="chip peony" title="Word list: ${esc(r.off.join('、'))}">off-list</span>`;
+  }
   const why = r.why ? esc(r.why) : '';
   switch (r.status) {
     case 'kept': return `<span class="chip amber" title="${why}">${why || 'kept'}</span>`;
@@ -136,7 +143,7 @@ function reload(keep = false) {
 // ------------------------------------------------------------------ counts, chips, header
 function setCounts(c) {
   counts = c;
-  const labels = [['all', 'All'], ['kept', 'Kept'], ['edited', 'Edited'], ['new', 'New'], ['flagged', 'Flagged']];
+  const labels = [['all', 'All'], ['kept', 'Kept'], ['edited', 'Edited'], ['new', 'New'], ['flagged', 'Flagged'], ['offlist', 'Off-list']];
   el.chips.innerHTML = labels.map(([k, l]) =>
     `<button class="chip${k === 'kept' ? ' amber' : ''}${F.status === k ? ' sel' : ''}" data-status="${k}">` +
     `${l}${k !== 'all' && c ? ` ${num(c[k])}` : ''}</button>`).join('');
@@ -214,11 +221,19 @@ async function onRowClick(e) {
 // ------------------------------------------------------------------ drawer
 const idList = () => (selected.size ? [...selected] : active ? [active] : []);
 
+// text typed in the drawer and not saved: a refresh must not wipe it
+const typing = () => {
+  const ta = $('[data-edit]', el.drawer);
+  return !!ta && ta.value !== ta.defaultValue;
+};
+
 function drawerEmpty() {
+  setOpenLine(null);
   el.drawer.innerHTML = '<div class="multi">Pick a line to see it here. Ctrl or Shift click picks several.</div>';
 }
 
 function drawerMulti() {
+  setOpenLine(null);
   el.drawer.innerHTML = `<div class="hd"><b>${num(selected.size)} lines selected</b></div>` +
     '<div class="multi">Translate them again, or flag them to come back to later.</div>' +
     '<div class="foot"><button class="btn primary" data-run data-d="again">Translate again</button><span style="flex:1"></span>' +
@@ -239,6 +254,7 @@ async function openDrawer() {
     return;
   }
   if (mine !== detailSeq) return;
+  setOpenLine({ key: d.id, label: `Line ${d.n} is open` });
   const st = d.status;
   const chip = st === 'kept' ? '<span class="chip amber">Kept</span>' : st === 'flagged' ? '<span class="chip red">Flagged</span>'
     : st === 'new' ? '<span class="chip peony">New</span>' : `<span class="chip">${esc(st[0].toUpperCase() + st.slice(1))}</span>`;
@@ -253,13 +269,13 @@ async function openDrawer() {
     `<div class="hd"><b>Line ${d.n}</b>${chip}<span class="faint" style="font-size:12px;margin-left:auto"${langAttr(d.scene)}>${esc(d.scene)}</span></div>` +
     (d.speaker ? `<div class="sec" style="padding-bottom:0"><label>Speaker</label><div class="box"${langAttr(d.speaker)}>${esc(d.speaker)}</div></div>` : '') +
     `<div class="sec"><label>Japanese</label><div class="box"${langAttr(d.source)}>${esc(d.source)}</div></div>` + rej +
-    '<div class="sec"><label>Your translation</label><textarea class="box edit" rows="4" data-edit></textarea></div>' + ctxLines +
+    '<div class="sec"><label>Your translation</label><textarea class="box edit" rows="4" data-edit></textarea></div>' + OFFW(d.off) + ctxLines +
     '<div class="foot"><button class="btn primary" data-run data-d="save">Save</button>' +
     '<button class="btn" data-run data-d="again">Translate again</button>' +
     (revertable.has(d.id) ? '<button class="btn" data-run data-d="revert">Revert</button>' : '') +
     `<span style="flex:1"></span><button class="btn ghost" data-run data-d="flag" title="Flag or unflag this line">${d.flagged ? 'Unflag' : 'Flag'}</button></div>`;
   const ta = $('[data-edit]', el.drawer);
-  ta.value = d.translation;
+  ta.value = ta.defaultValue = d.translation;
   ta.lang = targetCode();     // what is typed here is the target language
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); drawerAct('save'); }
@@ -287,6 +303,11 @@ async function drawerAct(what) {
       const row = await call('revert_line', ids[0]);
       revertable.delete(row.id);
       patchRow(row);
+    } else if (what === 'fine') {
+      const d = await call('line_detail', ids[0]);
+      for (const w of d.off) await call('words_fine', w, ids);
+      linesChanged();
+      return;
     } else if (what === 'flag') {
       const rows = await call('toggle_flag', ids);
       rows.forEach(patchRow);
@@ -386,6 +407,11 @@ function build() {
   setCounts(null);
 }
 
+function again() {
+  reload(true);
+  if (selected.size === 1 && !typing()) openDrawer();
+}
+
 function setStatus(s) {
   if (!STATUSES.includes(s)) s = 'all';
   F.status = s;
@@ -452,7 +478,8 @@ registerPage('g-review', {
       const status = STATUS_MAP[ev.status];
       patchRowQuiet(ev.id, { translation: ev.translation, why: ev.why || '', ...(status ? { status } : {}) });
     });
-    on('job.done', () => { if (visible() && root) { reload(true); if (selected.size === 1) openDrawer(); } });
+    on('job.done', () => { if (visible() && root) again(); });
+    onLinesChanged(() => { if (visible() && root) again(); });
   },
   show(c, params) {
     el.find.lang = el.repl.lang = targetCode();   // Settings may have changed it

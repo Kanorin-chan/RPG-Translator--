@@ -303,6 +303,10 @@ def _set_thinking(provider, payload):
 _THINK_TAG_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.S)
 
 
+def strip_thinking(text):
+    return _THINK_TAG_RE.sub("", text)
+
+
 def _parse(provider, data):
     try:
         if provider.get("style", "openai") == "anthropic":
@@ -311,7 +315,7 @@ def _parse(provider, data):
             cut = data.get("stop_reason") == "max_tokens"
         else:
             choice = data["choices"][0]
-            text = _THINK_TAG_RE.sub("", choice["message"]["content"] or "")
+            text = strip_thinking(choice["message"]["content"] or "")
             cut = choice.get("finish_reason") == "length"
     except (KeyError, IndexError, TypeError, AttributeError) as e:
         raise ProviderError("unexpected response shape: %r" % (e,))
@@ -543,12 +547,17 @@ def _once(provider, system, user, temperature, max_tokens, timeout):
     if is_agent(provider):
         return _agent_once(provider, system, user, timeout)
     url, headers, payload = build_request(provider, system, user, temperature, max_tokens)
+    return _parse(provider, post(provider, url, headers, payload, timeout))
+
+
+def post(provider, url, headers, payload, timeout):
+    """Send one request, return the decoded JSON answer. Raises ProviderError / RateLimited."""
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                  headers=headers, method="POST")
     key = provider.get("api_key") or ""
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
             body = e.read().decode("utf-8", "replace")[:200]
@@ -565,17 +574,22 @@ def _once(provider, system, user, temperature, max_tokens, timeout):
         raise ProviderError(_redact("network: %r" % (e,), key), None, True)
     except ValueError as e:
         raise ProviderError("bad JSON in response: %r" % (e,))
-    return _parse(provider, data)
 
 
 def chat(provider, system, user, temperature=None, max_tokens=None, timeout=600,
          rate_limit_retries=4):
     """One logical request. Retries only 429 (Retry-After, else exponential);
     other errors raise ProviderError for the caller's own retry policy."""
+    return with_backoff(lambda: _once(provider, system, user, temperature, max_tokens, timeout),
+                        rate_limit_retries)
+
+
+def with_backoff(fn, rate_limit_retries=4):
+    """fn(), again after a wait while it raises RateLimited."""
     n = 0
     while True:
         try:
-            return _once(provider, system, user, temperature, max_tokens, timeout)
+            return fn()
         except RateLimited as e:
             if n >= rate_limit_retries:
                 raise RateLimited("rate limited after %d retries: %s" % (n, e), 429, True)

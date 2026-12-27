@@ -81,7 +81,7 @@ def snap(p):
     return [(l.id, l.status, l.translation, l.flagged) for l in p.lines]
 
 
-class RunnerTests(unittest.TestCase):
+class RunnerBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self._old = core.FAILURES_LOG, core.call_llm
@@ -97,6 +97,8 @@ class RunnerTests(unittest.TestCase):
         self.fake = fake
         core.call_llm = fake
 
+
+class RunnerTests(RunnerBase):
     def test_batches_scene_contiguous_and_counts(self):
         p = make_project()
         s = runner.run_project(p, [cfg()], {})
@@ -411,6 +413,119 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as cm:
             runner._call_with_fallback(f, [{"n": "a"}, {"n": "b"}])
         self.assertEqual(str(cm.exception), "b")
+
+
+class WordListTests(RunnerBase):
+    """The game's own words, translated names in prompts, and accept= on retranslate_lines."""
+
+    def talk(self, sources, **meta):
+        return pj.Project(root="r", engine="t", meta=meta, lines=[
+            pj.Line(id="f#%d" % n, file="f", scene="S", order=n, kind="dialogue", source=s)
+            for n, s in enumerate(sources)])
+
+    def spy(self, fake=None):
+        self.use(fake or Fake())
+        msgs, inner = [], core.call_llm
+
+        def call(c, msg, *a, **k):
+            msgs.append(msg)
+            return inner(c, msg, *a, **k)
+        core.call_llm = call
+        return msgs
+
+    def test_words_beat_names_beat_glossary(self):
+        msgs = self.spy()
+        p = self.talk(["アリス！"], names={"アリス": "N"})
+        p.lines[0].speaker, p.lines[0].locator = "アリス", {"namebox": True}
+        runner.run_project(p, [cfg()], {"アリス": "G"}, words={"アリス": "W"})
+        self.assertIn("  アリス -> W\n", msgs[-1])
+        self.assertEqual(msgs[-1].count("アリス ->"), 1)
+        self.assertEqual(p.meta["names"], {"アリス": "W"})
+        self.assertEqual(p.lines[0].locator["speaker_tr"], "W")
+
+    def test_translated_names_reach_dialogue(self):
+        msgs = self.spy()
+        runner.run_project(self.talk(["アリス！"], names={"アリス": "愛麗絲"}), [cfg()], {})
+        self.assertIn("アリス -> 愛麗絲", msgs[-1])
+
+    def test_short_or_coded_names_not_sent(self):
+        msgs = self.spy()
+        p = self.talk(["男が\\N[1]を見た"], names={"男": "男人", "\\N[1]": "x"})
+        runner.run_project(p, [cfg()], {})
+        self.assertNotIn(" -> ", msgs[-1])
+
+    def test_run_records_language_and_resets_names(self):
+        self.spy()
+        p = self.talk(["アリス！"], names={"アリス": "Alice"}, target_language="English")
+        self.assertFalse(runner.same_language(p, "Traditional Chinese"))
+        runner.run_project(p, [cfg()], {})
+        self.assertEqual(p.meta["target_language"], "Traditional Chinese")
+        self.assertNotIn("Alice", str(p.meta["names"]))
+        self.assertTrue(runner.same_language(p, "Traditional Chinese"))
+
+    def test_retranslate_other_language_ignores_names(self):
+        msgs = self.spy()
+        p = self.talk(["アリス！"], names={"アリス": "Alice"}, target_language="English")
+        runner.retranslate_lines(p, ["f#0"], [cfg()], {})
+        self.assertNotIn("Alice", msgs[-1])
+        self.assertEqual(p.meta["target_language"], "English")
+        self.assertEqual(p.meta["names"], {"アリス": "Alice"})
+
+    def test_own_word_beats_a_longer_name(self):
+        msgs = self.spy()
+        p = self.talk(["アリス・リデルが来た"], names={"アリス・リデル": "艾莉絲·里德爾"})
+        runner.retranslate_lines(p, ["f#0"], [cfg()], {}, words={"アリス": "愛麗絲"})
+        self.assertIn("アリス -> 愛麗絲", msgs[-1])
+        self.assertNotIn("艾莉絲", msgs[-1])
+
+    def test_failed_run_in_another_language_keeps_the_names(self):
+        def down(*a, **k):
+            raise RuntimeError("down")
+        self.use(down)
+        p = self.talk(["アリス！"], names={"アリス": "愛麗絲"}, target_language="Traditional Chinese")
+        runner.run_project(p, [dict(cfg(), target_language="English")], {})
+        self.assertEqual((p.meta["names"], p.meta["target_language"]),
+                         ({"アリス": "愛麗絲"}, "Traditional Chinese"))
+
+    def test_names_come_back_with_their_language(self):
+        self.spy()
+        p = self.talk(["アリス！", "やあ"], names={"アリス": "愛麗絲"}, target_language="Traditional Chinese")
+        runner.run_project(p, [dict(cfg(), target_language="English")], {}, only_ids=["f#0"])
+        self.assertEqual((p.meta["target_language"], p.meta["names"]), ("English", {}))
+        runner.run_project(p, [cfg()], {}, only_ids=["f#1"])
+        self.assertEqual(p.meta["names"], {"アリス": "愛麗絲"})
+
+    def _old_line(self):
+        p = self.talk(["聖剣\\C[1]だ"])
+        l = p.lines[0]
+        l.translation, l.status, l.by, l.flagged = "舊\\C[1]", "ok", "me", True
+        return p, dict(vars(l))
+
+    def test_accept_false_keeps_the_old_line(self):
+        self.use(Fake({"聖剣\\C[1]だ": ["新\\C[1]"]}))
+        p, before = self._old_line()
+        r = runner.retranslate_lines(p, ["f#0"], [cfg()], {}, accept=lambda l, t: False)
+        self.assertEqual(vars(p.lines[0]), before)
+        self.assertEqual((r["not_fixed"], r["ok"], r["kept"]), (["f#0"], 0, 0))
+
+    def test_accept_failed_answer_keeps_the_old_line(self):
+        self.use(Fake({"聖剣\\C[1]だ": ["新", "新"]}))
+        p, before = self._old_line()
+        r = runner.retranslate_lines(p, ["f#0"], [cfg()], {}, accept=lambda l, t: True)
+        self.assertEqual(vars(p.lines[0]), before)
+        self.assertEqual(r["not_fixed"], ["f#0"])
+
+    def test_accept_true_takes_the_answer(self):
+        self.use(Fake({"聖剣\\C[1]だ": ["新\\C[1]"]}))
+        p, _ = self._old_line()
+        r = runner.retranslate_lines(p, ["f#0"], [cfg()], {}, accept=lambda l, t: t == "新\\C[1]")
+        self.assertEqual((p.lines[0].translation, r["ok"], r["not_fixed"]), ("新\\C[1]", 1, []))
+
+    def test_no_accept_behaves_as_today(self):
+        self.use(Fake({"聖剣\\C[1]だ": ["新", "新"]}))
+        p, _ = self._old_line()
+        runner.retranslate_lines(p, ["f#0"], [cfg()], {})
+        self.assertEqual((p.lines[0].status, p.lines[0].translation), ("kept", "聖剣\\C[1]だ"))
 
 
 if __name__ == "__main__":

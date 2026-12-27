@@ -73,6 +73,7 @@ function openRow(g, projectPath) {
     project_path: unity ? null : projectPath || g.root + '\\_rpgt\\project.json',
     has_project: !unity && g.lines > 0, lines: unity ? 0 : LINES.length,
   };
+  if (chatRoot !== current.root) chatReset();
   push({ type: 'games.changed' });
   return { ...clone(current), log: current.has_project ? [`Loaded existing project (${g.lines} lines).`] : [] };
 }
@@ -121,14 +122,14 @@ const prevEdit = new Map();  // id -> [translation, status, by] before the last 
 let replaceUndo = null;
 const shown = (l) => (l.flagged && l.status !== 'kept' ? 'flagged' : l.status);
 const row = (l) => ({ id: l.id, n: l.n, scene: l.scene, speaker: l.speaker, source: l.source,
-  translation: l.translation, status: shown(l), why: l.why, flagged: !!l.flagged });
+  translation: l.translation, status: shown(l), why: l.why, flagged: !!l.flagged, off: lineOff(l) });
 const needProject = () => (current && current.has_project ? LINES : fail('No project is open'));
 const lineById = (id) => needProject().find((l) => l.id === id) || fail('No such line: ' + id);
 
 function filtered(status, scene, text) {
   const sc = (scene || '').trim().toLowerCase();
   const tx = (text || '').trim().toLowerCase();
-  return needProject().filter((l) => (status === 'all' || (status === 'flagged' ? l.flagged : l.status === status))
+  return needProject().filter((l) => (status === 'all' || (status === 'flagged' ? l.flagged : status === 'offlist' ? lineOff(l).length : l.status === status))
     && (!sc || l.scene.toLowerCase().includes(sc))
     && (!tx || (l.source + '\n' + l.translation).toLowerCase().includes(tx)));
 }
@@ -202,6 +203,76 @@ for (let n = 1; n <= 260; n++) {
   SEEN.push({ source: `${src}（${n}）`, translation: `${tr}（${n}）`, edited: n % 50 === 0, kept: false, reason: '' });
 }
 let seenUndo = null;
+
+// ------------------------------------------------------------------ word list and helper
+const WORDS = {};               // game root -> words
+const wordsOf = () => {
+  if (!current) fail('No game is open');
+  WORDS[current.root] ||= [
+    { source: 'リコ', target: '莉子', kind: 'person', old: [], fine: [] },
+    { source: '制服', target: '校服', kind: 'item', old: ['制服'], fine: [] }];
+  return WORDS[current.root];
+};
+const isUnity = () => current && current.kind === 'unity';
+const wItems = () => (isUnity() ? SEEN : LINES).map((l, i) => ({
+  l, key: isUnity() ? l.source : l.id, n: isUnity() ? i + 1 : l.n, source: l.source, translation: l.translation,
+  edited: isUnity() ? l.edited : l.status === 'edited', done: isUnity() ? !l.kept : ['ok', 'edited'].includes(l.status) }));
+const offOf = (source, translation, key) => wordsOf().filter((w) =>
+  source.includes(w.source) && !translation.includes(w.target) && !w.fine.includes(key)).map((w) => w.source);
+const lineOff = (l) => (['ok', 'edited'].includes(l.status) ? offOf(l.source, l.translation, l.id) : []);
+let wordsUndo = null;
+function wPlan(words, withEdited = false, skip = []) {
+  const has = wItems().filter((x) => x.done && words.some((w) => x.source.includes(w.source)));
+  const bad = has.filter((x) => words.some((w) => x.source.includes(w.source) && !x.translation.includes(w.target)
+    && !(w.fine || []).includes(x.key)));
+  const todo = bad.filter((x) => (withEdited || !x.edited) && !skip.includes(x.key));
+  const swap = todo.filter((x) => words.some((w) => w.old.some((o) => x.translation.includes(o))));
+  return { todo, info: { total: has.length, follow: has.length - bad.length, edited: bad.filter((x) => x.edited).length,
+    swap: swap.length, retry: todo.length - swap.length, names: 0, waiting: !!(running && running.kind === 'unity'),
+    lines: todo.slice(0, 200).map(({ key, n, source, translation }) => ({ key, n, source, translation })) } };
+}
+function wFix(words, withEdited, skip, onDone) {
+  const { todo } = wPlan(words, withEdited, skip);
+  const tick = (i, steps) => [{ type: 'translate.progress', done: Math.round((todo.length * i) / steps), total: todo.length, counts: {}, eta_s: null }];
+  return startJob('wordfix', 'Fix words', tick, () => {
+    wordsUndo = todo.map((x) => [x.l, x.translation]);
+    for (const x of todo) {
+      let t = x.translation;
+      for (const w of words) {
+        if (!x.source.includes(w.source) || t.includes(w.target)) continue;
+        const o = w.old.find((v) => t.includes(v));
+        t = o ? t.split(o).join(w.target) : t + w.target;
+      }
+      x.l.translation = t;
+    }
+    const r = { fixed: todo.length, not_fixed: [], waiting: 0, stopped: false, patched: !!current.patched, edited: 0, names: 0 };
+    if (onDone) onDone(r);
+    return r;
+  });
+}
+let chat = [], thinking = false, chatRoot = null, chatGen = 0;
+const said = (who, text, extra = {}) => chat.push({ id: Math.random().toString(16).slice(2, 10), who, text, ...extra });
+const cardOf = (type, data) => said('card', '', { type, status: 'open', data, result: '', can_undo: false });
+const chatChanged = () => push({ type: 'helper.changed' });
+function chatReset() { chat = []; thinking = false; chatGen += 1; chatRoot = current && current.root; chatChanged(); }
+const cardWord = (source, target, kind, old) => ({ source, target, kind, was: old, old, lines: wPlan([{ source, target, old }]).info.total, fix: 0, short: source.length === 1 });
+function chatAnswer(text, key) {
+  if (/先輩/.test(text)) {
+    const w = cardWord('先輩', '前輩', 'person', ['學長']);
+    said('ai', '先輩 is translated as 學長 now.');
+    cardOf('words', { words: [w], plan: wPlan([w]).info, blocked: '' });
+  } else if (/names and items/i.test(text)) {
+    const ws = [cardWord('葉月', '葉月', 'person', []), cardWord('お風呂', '浴室', 'place', ['洗澡']), cardWord('駅', '車站', 'place', [])];
+    said('ai', 'These come up often.');
+    cardOf('words', { words: ws, plan: wPlan(ws).info, blocked: '' });
+  } else if (/line/i.test(text) && key) {
+    const x = wItems().find((v) => v.key === key);
+    cardOf('line', { key, n: x.n, source: x.source, old: x.translation, text: x.translation + '！' });
+  } else if (/again/i.test(text)) {
+    const ls = wItems().slice(0, 3);
+    cardOf('retranslate', { edited: 0, lines: ls.map(({ key: k, n, source, translation }) => ({ key: k, n, source, translation })) });
+  } else said('ai', '<b>Scripted</b> answers only: try "先輩 should be 前輩".');
+}
 const UNITY_INSTALLED = {};      // game root -> installed? (unity_install / uninstall flip it)
 const unityOn = (g) => (g.root in UNITY_INSTALLED ? UNITY_INSTALLED[g.root] : true);
 // what the live server says it is showing: a cycle of lines incl. cached, kept and skipped ones
@@ -457,7 +528,7 @@ export const api = {
     const count = (s) => all.filter((l) => l.status === s).length;
     return { total: shownRows.length,
       counts: { all: all.length, kept: count('kept'), edited: count('edited'), new: count('new'),
-        flagged: all.filter((l) => l.flagged).length },
+        flagged: all.filter((l) => l.flagged).length, offlist: all.filter((l) => lineOff(l).length).length },
       rows: shownRows.slice(offset, offset + Math.min(limit, 500)).map(row) };
   },
   line_detail(id) {
@@ -612,11 +683,13 @@ export const api = {
   },
   lines_seen(root, filter = 'all', text = '', offset = 0, limit = 200) {
     findGame(root);
-    const counts = { all: SEEN.length, kept: SEEN.filter((r) => r.kept).length, edited: SEEN.filter((r) => r.edited).length };
-    let rows = SEEN.filter((r) => filter === 'all' || (filter === 'kept' ? r.kept : r.edited));
+    const counts = { all: SEEN.length, kept: SEEN.filter((r) => r.kept).length, edited: SEEN.filter((r) => r.edited).length,
+      offlist: SEEN.filter((r) => offOf(r.source, r.translation, r.source).length && !r.kept).length };
+    let rows = SEEN.filter((r) => filter === 'all' || (filter === 'kept' ? r.kept : filter === 'offlist' ? !r.kept && offOf(r.source, r.translation, r.source).length : r.edited));
     const key = (text || '').trim().toLowerCase();
     if (key) rows = rows.filter((r) => (r.source + '\n' + r.translation).toLowerCase().includes(key));
-    return { total: rows.length, counts, rows: clone(rows.slice(offset, offset + Math.min(limit, 500))) };
+    return { total: rows.length, counts, rows: clone(rows.slice(offset, offset + Math.min(limit, 500)))
+      .map((r) => ({ ...r, off: r.kept ? [] : offOf(r.source, r.translation, r.source) })) };
   },
   save_seen(root, source, translation) {
     if (job) fail('busy');
@@ -624,7 +697,7 @@ export const api = {
     const r = SEEN.find((x) => x.source === source) || fail('Nothing to save');
     Object.assign(r, { translation, edited: true, kept: false, reason: '' });
     seenUndo = null;
-    return { ...clone(r), posted: true };
+    return { ...clone(r), posted: true, off: offOf(source, translation, source) };
   },
   seen_replace_preview(root, find, repl) {
     findGame(root);
@@ -689,6 +762,93 @@ export const api = {
   live_stop() {
     LIVE.running = false;
     push({ type: 'live.status', ...clone(LIVE) });
+    return null;
+  },
+
+  // word list
+  words_list() {
+    const all = wItems().filter((x) => x.done);
+    const words = wordsOf().map((w) => ({ ...clone(w),
+      lines: all.filter((x) => x.source.includes(w.source)).length,
+      off: all.filter((x) => x.source.includes(w.source) && !x.translation.includes(w.target) && !w.fine.includes(x.key)).length, names: 0 }));
+    return { lang: 'zh-Hant', words, off_total: all.filter((x) => offOf(x.source, x.translation, x.key).length).length, blocked: '' };
+  },
+  words_put(source, target, kind = 'other', was = null) {
+    if (!source.trim() || !target.trim()) fail('The word is empty');
+    const ws = wordsOf();
+    let w = ws.find((x) => x.source === source);
+    if (!w) ws.push(w = { source, target, kind, old: [], fine: [] });
+    if (w.target !== target) { w.old.push(w.target); w.fine = []; }
+    w.old = [...new Set([...w.old, ...(was || [])])].filter((o) => o !== target);
+    Object.assign(w, { target, kind });
+    return { entry: clone(w), plan: wPlan([w]).info };
+  },
+  words_remove(source) {
+    const ws = wordsOf(), i = ws.findIndex((w) => w.source === source);
+    if (i >= 0) ws.splice(i, 1);
+    return i >= 0;
+  },
+  words_plan(sources, include_edited = false) {
+    return wPlan(wordsOf().filter((w) => sources.includes(w.source)), include_edited).info;
+  },
+  words_fix(sources, include_edited = false, skip = null) {
+    return wFix(wordsOf().filter((w) => sources.includes(w.source)), include_edited, skip || []);
+  },
+  words_undo() {
+    if (job) fail('busy');
+    const undo = wordsUndo || [];
+    wordsUndo = null;
+    undo.forEach(([l, t]) => { l.translation = t; });
+    return undo.length;
+  },
+  words_fine(source, keys, fine = true) {
+    const w = wordsOf().find((x) => x.source === source);
+    w.fine = fine ? [...w.fine, ...keys] : w.fine.filter((k) => !keys.includes(k));
+    return null;
+  },
+
+  // helper chat, scripted
+  helper_state() { return { items: clone(chat), thinking }; },
+  helper_clear() { chatReset(); return null; },
+  helper_send(text, page = '', open_key = '') {
+    if (job) fail('busy');
+    if (thinking) fail('Wait for the answer first');
+    said('me', text);
+    thinking = true;
+    chatChanged();
+    const gen = chatGen;
+    setTimeout(() => {
+      if (gen !== chatGen) return;
+      thinking = false;
+      chatAnswer(text, open_key);
+      chatChanged();
+    }, 700);
+    return null;
+  },
+  helper_card(id, action, options = null) {
+    const c = chat.find((x) => x.id === id) || fail('This card is gone');
+    const o = options || {};
+    const done = (result, undo = false) => { Object.assign(c, { status: 'done', result, can_undo: undo }); chatChanged(); return null; };
+    if (action === 'undo') return done(`Undone: ${api.words_undo()} lines back as before. The word list is unchanged.`);
+    if (action === 'cancel') { c.status = 'cancelled'; chatChanged(); return null; }
+    if (job) fail('busy');
+    if (c.type === 'line') {
+      if (isUnity()) api.save_seen(current.root, c.data.key, c.data.text); else api.save_line(c.data.key, c.data.text);
+      return done('Saved. The line counts as edited by you.');
+    }
+    if (c.type === 'retranslate') {
+      c.status = 'running';
+      c.job = wFix([], false, [], () => done('Fixed 3 lines.'));
+      chatChanged();
+      return null;
+    }
+    const ws = c.data.words.filter((w) => !o.words || o.words.includes(w.source));
+    if (!ws.length) fail('Tick at least one word');
+    ws.forEach((w) => api.words_put(w.source, w.target, w.kind, w.was));
+    if (action !== 'apply_fix') return done('Added. Old lines are unchanged.');
+    c.status = 'running';
+    c.job = wFix(ws, o.include_edited, o.skip || [], (r) => done(`Added. Fixed ${r.fixed} lines.`, r.fixed > 0));
+    chatChanged();
     return null;
   },
 };

@@ -11,10 +11,14 @@ MAX_LIMIT = 500   # rows per review_lines call
 NO_PROJECT = "No project is open"
 
 
-def _row(l):
+OFFLIST = "offlist"   # filter: lines that do not follow the game's word list
+
+
+def _row(l, off=()):
     return {"id": l.id, "n": l.order + 1, "scene": l.scene, "speaker": l.speaker,
             "source": l.source, "translation": l.translation,
-            "status": ui_logic.shown_status(l), "why": runner.why(l), "flagged": bool(l.flagged)}
+            "status": ui_logic.shown_status(l), "why": runner.why(l), "flagged": bool(l.flagged),
+            "off": list(off)}
 
 
 class ReviewApi(ApiBase):
@@ -41,9 +45,14 @@ class ReviewApi(ApiBase):
             raise ApiError("No such line: %s" % line_id)
         return l
 
-    @staticmethod
-    def _rv_filtered(proj, status, scene, text):
+    def _rv_row(self, l):
+        return _row(l, self._words_off(l, self._words_checker()))
+
+    def _rv_filtered(self, proj, status, scene, text):
         lines = sorted(proj.lines, key=lambda l: l.order)
+        if status == OFFLIST:
+            check = self._words_checker()
+            lines, status = [l for l in lines if self._words_off(l, check)], "all"
         return [lines[i] for i in ui_logic.filter_lines(lines, status, scene, text)]
 
     # ---------------------------------------------------------------- reading
@@ -54,14 +63,16 @@ class ReviewApi(ApiBase):
         offset = max(0, int(offset))
         limit = max(0, min(int(limit), MAX_LIMIT))
         with self._lock:
+            check = self._words_checker()
             shown = self._rv_filtered(proj, status, scene, text)
             n_flagged = sum(1 for l in proj.lines if l.flagged)
             c = collections.Counter(l.status for l in proj.lines)
             counts = {"all": len(proj.lines), "kept": c.get("kept", 0),
                       "edited": c.get("edited", 0), "new": c.get("new", 0),
-                      "flagged": n_flagged}
+                      "flagged": n_flagged,
+                      OFFLIST: sum(1 for l in proj.lines if self._words_off(l, check))}
             return {"total": len(shown), "counts": counts,
-                    "rows": [_row(l) for l in shown[offset:offset + limit]]}
+                    "rows": [_row(l, self._words_off(l, check)) for l in shown[offset:offset + limit]]}
 
     def line_detail(self, id: str) -> dict:
         proj = self._rv_open()
@@ -71,7 +82,7 @@ class ReviewApi(ApiBase):
                 k = max(0, int(self._settings.get("context_window", 0)))
             except (TypeError, ValueError):
                 k = 0
-            d = _row(l)
+            d = self._rv_row(l)
             d.update(file=l.file, rejected=l.rejected if l.status == "kept" else "",
                      by=l.by,
                      context=[[s, t] for s, t in proj.context_before(l, k)] if k else [])
@@ -90,9 +101,9 @@ class ReviewApi(ApiBase):
         with self._lock:
             l = self._rv_line(proj, id)
             if text == l.translation:
-                return _row(l)
+                return self._rv_row(l)
             self._rv_set(l, text)
-            row = _row(l)
+            row = self._rv_row(l)
         self._save_project()
         return row
 
@@ -105,7 +116,7 @@ class ReviewApi(ApiBase):
             if not l.rejected:
                 raise ApiError("This line has no rejected answer")
             self._rv_set(l, l.rejected)
-            row = _row(l)
+            row = self._rv_row(l)
         self._save_project()
         return row
 
@@ -120,7 +131,7 @@ class ReviewApi(ApiBase):
                 new = not all(l.flagged for l in lines)
                 for l in lines:
                     l.flagged = new
-            rows = [_row(l) for l in lines]
+            rows = [self._rv_row(l) for l in lines]
         if lines:
             self._save_project()
         return rows
@@ -134,7 +145,7 @@ class ReviewApi(ApiBase):
             if prev is None:
                 raise ApiError("Nothing to revert for this line")
             l.translation, l.status, l.by = prev
-            row = _row(l)
+            row = self._rv_row(l)
         self._save_project()
         return row
 

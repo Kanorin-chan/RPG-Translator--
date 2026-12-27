@@ -84,7 +84,8 @@ class TestUnityApi(UnityCase):
         with self.lang(self.LANG):
             row = self.api.save_seen(self.root, "い", "B=2")
         self.assertEqual(X.read(self.path)[1], ("い", "B=2"))
-        self.assertEqual(Fake.posts, [{"to": self.LANG, "source": "い", "translation": "B=2"}])
+        self.assertEqual(Fake.posts, [{"to": self.LANG, "source": "い", "translation": "B=2",
+                                       "root": self.root}])
         self.assertTrue(row["edited"])
         with open(os.path.join(self.root, "_rpgt", "lines_seen.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f), {"edited": ["い"]})
@@ -136,7 +137,8 @@ class TestUnityApi(UnityCase):
             self.assertEqual(self.api.seen_replace_all(self.root, "x", "y"),
                              {"lines": 1, "places": 1, "posted": True})
             self.assertEqual(X.read(self.path)[0], ("あ", "A \\C[2]y"))
-            self.assertIn({"to": self.LANG, "source": "あ", "translation": "A \\C[2]y"},
+            self.assertIn({"to": self.LANG, "source": "あ", "translation": "A \\C[2]y",
+                           "root": self.root},
                           Fake.posts)
             self.assertEqual(self.api.seen_undo(self.root), 1)
             self.assertEqual(X.read(self.path)[0], ("あ", "A \\C[2]x"))
@@ -216,7 +218,7 @@ class TestSeenListing(UnityCase):
         with self.lang(self.LANG):
             self.api.save_seen(self.root, "い", "Bb")
             r = self.api.lines_seen(self.root, "edited", "", 0, 0)
-            self.assertEqual(r["counts"], {"all": 3, "kept": 1, "edited": 1})
+            self.assertEqual(r["counts"], {"all": 3, "kept": 1, "edited": 1, "offlist": 0})
             self.assertEqual(r["total"], 1)
             self.assertEqual(self.api.lines_seen(self.root, "all", " bB ", 0, 50)["total"], 1)
 

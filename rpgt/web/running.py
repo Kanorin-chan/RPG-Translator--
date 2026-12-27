@@ -5,6 +5,7 @@ import threading
 import time
 
 from rpgt import library
+from rpgt.unity import active_game
 from rpgt.web.events import EventBus
 
 POLL_S = 2.0
@@ -31,7 +32,13 @@ class RunningGame:
         with self._lock:
             if self._cur is not None:
                 raise _refused(self._cur[0])
-            proc = self._launch(entry)
+            if kind == "unity":   # before the game asks for its first line
+                active_game.set_active(entry["root"])
+            try:
+                proc = self._launch(entry)
+            except BaseException:
+                active_game.clear(entry["root"])
+                raise
             info = {"root": entry["root"], "name": entry.get("name") or os.path.basename(entry["root"]),
                     "kind": kind, "pid": proc.pid}
             self._cur = (info, proc)
@@ -53,6 +60,7 @@ class RunningGame:
     def _watch(self, info, proc):
         while proc.poll() is None:
             time.sleep(self._poll_s)
+        active_game.clear(info["root"])
         with self._lock:
             if self._cur is not None and self._cur[1] is proc:
                 self._cur = None

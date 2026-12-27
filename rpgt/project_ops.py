@@ -160,6 +160,8 @@ def provider_problem(prov):
     """(title, message) saying why prov cannot run a job, or None when it can."""
     if not prov:
         return ("No provider", "Add a provider on the Providers page first.")
+    if providers.is_agent(prov):
+        return None      # a local program: no address, and its own default model
     if not prov.get("base_url") or not prov.get("model"):
         return ("Provider incomplete",
                 "'%s' needs a base URL and a model." % (prov.get("label") or prov["id"]))

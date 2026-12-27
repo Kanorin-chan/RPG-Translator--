@@ -128,6 +128,21 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual((ev["cached"], ev["ms"], ev["status"]), (True, 0, "ok"))
         self.assertEqual((ev["source"], ev["translation"]), ("こんにちは", "你好"))
 
+    def test_post_cache_with_root_is_what_that_game_reads(self):
+        from rpgt import paths, terms
+        from rpgt.unity import active_game
+        with mock.patch.object(paths, "DATA_DIR", self.tmp):
+            root = os.path.join(self.tmp, "g")
+            terms.put(root, "zh-Hant", "聖剣", "聖劍")
+            body = [{"to": "zh-Hant", "source": "聖剣だ", "translation": "是聖劍", "root": root}]
+            self.assertEqual(self._post("/cache", json.dumps(body).encode("utf-8"))[0], 200)
+            self.assertNotIn("zh-Hant|聖剣だ", server._cache)       # other games never see it
+            active_game.set_active(root)
+            with mock.patch.object(core, "translate_text_ex", side_effect=AssertionError):
+                self.assertEqual(server.translate_one("ja", "zh-Hant", "聖剣だ"), "是聖劍")
+        bad = json.dumps({"to": "zh-Hant", "source": "a", "translation": "b", "root": 5}).encode()
+        self.assertEqual(self._post("/cache", bad)[0], 400)
+
     def test_stats_empty_average_is_zero(self):
         self.assertEqual(self._get("/stats")[1]["avg_ms_new"], 0)
 

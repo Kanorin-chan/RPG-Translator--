@@ -9,7 +9,7 @@ import re
 import threading
 import urllib.request
 
-from rpgt import core, project, runner, ui_logic, unity
+from rpgt import core, project, runner, terms, ui_logic, unity
 from rpgt.unity import configure_game, install_game, xunity_cache
 from rpgt.web.api_base import ApiBase, ApiError
 
@@ -65,6 +65,13 @@ class UnityApi(ApiBase):
         cfg = core.load_config()
         return cfg.get("xunity_host", "127.0.0.1"), int(cfg.get("xunity_port", 4404))
 
+    @staticmethod
+    def _un_terms(root, lang):
+        try:
+            return terms.for_lang(root, lang)
+        except terms.TermsUnreadable:
+            return []
+
     def _un_failures(self):
         """The server's recent failed lines, or None when it is not reachable."""
         host, port = self._un_server()
@@ -76,11 +83,11 @@ class UnityApi(ApiBase):
         except (OSError, ValueError):
             return None
 
-    def _un_post(self, lang, changes):
+    def _un_post(self, lang, changes, root):
         """Put [(source, translation)] into the live server's cache: one POST per body under
         its size cap. True when the server took them all."""
         host, port = self._un_server()
-        for body in _cache_bodies(lang, changes, unity.CACHE_POST_MAX):
+        for body in _cache_bodies(lang, changes, unity.CACHE_POST_MAX, root):
             req = urllib.request.Request(
                 "http://%s:%d/cache" % (host, port), data=body, method="POST",
                 headers={"Content-Type": "application/json; charset=utf-8"})
@@ -163,7 +170,7 @@ class UnityApi(ApiBase):
     # ---------------------------------------------------------------- Lines seen
     def lines_seen(self, root: str, filter: str = "all", text: str = "",
                    offset: int = 0, limit: int = 200) -> dict:
-        """One page of the filter's rows, plus counts {all, kept, edited} of every row."""
+        """One page of the filter's rows, plus counts {all, kept, edited, offlist} of every row."""
         game = self._un_root(root)
         pairs = xunity_cache.read(self._un_file(game))
         edited = set(self._un_edited(game))
@@ -184,9 +191,16 @@ class UnityApi(ApiBase):
             if r["source"] not in seen:
                 seen.add(r["source"])
                 uniq.append(r)
+        entries = [] if not have else self._un_terms(game, lang)
+        for r in uniq:
+            r["off"] = terms.off_list(entries, r["source"], r["translation"], r["source"]) \
+                if entries and r["translation"] else []
         counts = {"all": len(uniq), "kept": sum(1 for r in uniq if r["kept"]),
-                  "edited": sum(1 for r in uniq if r["edited"])}
-        if filter in ("kept", "edited"):
+                  "edited": sum(1 for r in uniq if r["edited"]),
+                  "offlist": sum(1 for r in uniq if r["off"])}
+        if filter == "offlist":
+            uniq = [r for r in uniq if r["off"]]
+        elif filter in ("kept", "edited"):
             uniq = [r for r in uniq if r[filter]]
         key = ui_logic.search_key(text)
         if key:
@@ -208,7 +222,7 @@ class UnityApi(ApiBase):
         except OSError as e:
             raise ApiError("Could not write %s: %s" % (path, e)) from None
         self._un_set_edited(game, edited)
-        return self._un_post(lang, changes)
+        return self._un_post(lang, changes, game)
 
     def save_seen(self, root: str, source: str, translation: str) -> dict:
         self._require_idle()
@@ -222,7 +236,9 @@ class UnityApi(ApiBase):
             posted = self._un_apply(game, [(source, translation)], edited)
             self._un_undo.pop(os.path.normcase(game), None)
         return {"source": source, "translation": translation, "edited": True,
-                "kept": False, "reason": "", "posted": posted}
+                "kept": False, "reason": "", "posted": posted,
+                "off": terms.off_list(self._un_terms(game, self._un_lang(game) or DEFAULT_LANG),
+                                      source, translation, source)}
 
     def _un_plan(self, game, find, repl):
         if not isinstance(find, str) or not find:
@@ -265,11 +281,11 @@ class UnityApi(ApiBase):
             return len(changes)
 
 
-def _cache_bodies(lang, changes, cap):
-    """POST /cache bodies (JSON lists of {to, source, translation}), each under `cap` bytes."""
+def _cache_bodies(lang, changes, cap, root):
+    """POST /cache bodies (JSON lists of {to, source, translation, root}), each under `cap` bytes."""
     parts, size = [], 2
     for s, t in changes:
-        b = json.dumps({"to": lang, "source": s, "translation": t},
+        b = json.dumps({"to": lang, "source": s, "translation": t, "root": root},
                        ensure_ascii=False).encode("utf-8")
         if parts and size + len(b) + 1 > cap:
             yield b"[" + b",".join(parts) + b"]"

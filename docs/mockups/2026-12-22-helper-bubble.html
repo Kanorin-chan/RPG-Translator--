@@ -1,0 +1,931 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RPG-Translator — helper bubble mockup</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink-0:#17181c; --ink-1:#1f2026; --ink-2:#26272e; --ink-3:#2f3038; --ink-4:#383944;
+  --line:#3a3b45; --line-soft:#30313a;
+  --text:#eceaf0; --mute:#a3a1b0; --faint:#73717f;
+  --peony:#e46f9f; --peony-hi:#ef8ab3; --peony-ink:#24101a; --peony-wash:rgba(228,111,159,.13);
+  --jade:#4cc192; --jade-wash:rgba(76,193,146,.13);
+  --amber:#e3a84b; --amber-wash:rgba(227,168,75,.14);
+  --red:#e86060; --red-wash:rgba(232,96,96,.13);
+  --sky:#79acef;
+  --ui:"Figtree","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --ja:"Yu Gothic UI","Meiryo UI","Meiryo",sans-serif;
+  --zh:"Microsoft JhengHei UI","Microsoft JhengHei","PingFang TC",sans-serif;
+  --mono:"Cascadia Mono","Consolas",monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:#0f1013;color:var(--text);font:14px/1.45 var(--ui);font-variant-numeric:tabular-nums;
+  display:flex;flex-direction:column;align-items:center;padding:18px 18px 28px;gap:12px;min-width:1000px}
+.note{color:var(--faint);font-size:12.5px;max-width:1280px;width:100%}
+.note b{color:var(--mute);font-weight:600}
+[lang=ja]{font-family:var(--ja)} [lang=zh-Hant]{font-family:var(--zh)}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--peony);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ---------- window ---------- */
+.app{width:100%;max-width:1280px;height:780px;display:grid;grid-template-columns:72px 248px 1fr;
+  border-radius:12px;overflow:hidden;background:var(--ink-2);box-shadow:0 0 0 1px #000,0 30px 80px rgba(0,0,0,.55)}
+
+/* rail: games are the servers */
+.rail{background:var(--ink-0);display:flex;flex-direction:column;align-items:center;padding:12px 0;gap:8px}
+.rail .sep{width:32px;height:2px;border-radius:2px;background:var(--line-soft);margin:4px 0}
+.rail .grow{flex:1}
+.av{position:relative;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;transition:border-radius .18s}
+.av .ring{position:absolute;inset:-3px;border-radius:inherit;background:conic-gradient(var(--c,var(--peony)) calc(var(--p)*1%),var(--ink-4) 0);
+  -webkit-mask:radial-gradient(closest-side,transparent calc(100% - 3px),#000 calc(100% - 2.5px));mask:radial-gradient(closest-side,transparent calc(100% - 3px),#000 calc(100% - 2.5px))}
+.av .face{width:42px;height:42px;border-radius:inherit;display:grid;place-items:center;font:700 18px var(--ja);color:#fff}
+.av:hover,.av.on{border-radius:16px}
+.av.on::before{content:"";position:absolute;left:-15px;top:8px;bottom:8px;width:4px;border-radius:0 4px 4px 0;background:var(--text)}
+.av:not(.on):hover::before{content:"";position:absolute;left:-15px;top:16px;bottom:16px;width:4px;border-radius:0 4px 4px 0;background:var(--mute)}
+.av .badge{position:absolute;right:-3px;bottom:-3px;width:16px;height:16px;border-radius:50%;border:3px solid var(--ink-0)}
+.tool{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;background:var(--ink-2);color:var(--mute);transition:border-radius .18s,background .18s,color .18s;position:relative}
+.tool:hover,.tool.on{border-radius:16px;background:var(--peony);color:var(--peony-ink)}
+.tool.add{color:var(--jade)} .tool.add:hover{background:var(--jade);color:#0d2119}
+.tool.on::before{content:"";position:absolute;left:-15px;top:8px;bottom:8px;width:4px;border-radius:0 4px 4px 0;background:var(--text)}
+.tip{position:relative}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* second sidebar */
+.side{background:var(--ink-1);display:flex;flex-direction:column;min-width:0;min-height:0}
+.sidepane{display:flex;flex-direction:column;height:100%;min-height:0}
+.sidepane[hidden]{display:none}
+.side-head{height:56px;padding:0 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid #15161a;font-weight:700;font-size:15px}
+.side-head small{display:block;font-weight:500;color:var(--faint);font-size:12px}
+.side-body{flex:1;overflow:auto;padding:12px 8px}
+.group{color:var(--faint);font-size:12px;font-weight:600;padding:14px 8px 6px}
+.nav{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border-radius:6px;color:var(--mute);text-align:left}
+.nav:hover{background:var(--ink-3);color:var(--text)}
+.nav.on{background:var(--ink-4);color:var(--text)}
+.nav .step{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;border:1.5px solid var(--faint);color:var(--faint);flex:none}
+.nav .step.done{background:var(--jade);border-color:var(--jade);color:#0d2119}
+.nav .step.now{border-color:var(--peony);color:var(--peony)}
+.nav .count{margin-left:auto;font-size:12px;color:var(--faint)}
+.nav .count.warn{color:var(--amber)}
+.pv{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border-radius:6px;text-align:left}
+.pv:hover{background:var(--ink-3)} .pv.on{background:var(--ink-4)}
+.pv .ic{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:var(--ink-3);color:var(--mute)}
+.pv b{display:block;font-weight:600;font-size:13.5px} .pv span{font-size:12px;color:var(--faint)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+.dot.ok{background:var(--jade)} .dot.off{background:var(--faint)} .dot.busy{background:var(--amber)}
+
+/* the brain panel (Discord's user panel) */
+.brain{margin:8px;padding:10px;border-radius:10px;background:var(--ink-0);display:flex;align-items:center;gap:10px}
+.brain .ic{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--peony-wash);color:var(--peony);position:relative}
+.brain .ic .dot{position:absolute;right:-1px;bottom:-1px;width:12px;height:12px;border:3px solid var(--ink-0)}
+.brain b{display:block;font-size:13px;font-weight:600} .brain span{font-size:12px;color:var(--faint)}
+.brain .sw{margin-left:auto;color:var(--mute);padding:6px;border-radius:6px} .brain .sw:hover{background:var(--ink-3);color:var(--text)}
+
+/* main */
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.top{height:56px;flex:none;display:flex;align-items:center;gap:12px;padding:0 20px;border-bottom:1px solid #1c1d22;box-shadow:0 1px 0 rgba(255,255,255,.02)}
+.top h1{margin:0;font-size:16px;font-weight:700}
+.top .sub{color:var(--faint);font-size:13px}
+.top .sp{flex:1}
+.content{flex:1;overflow:auto;padding:22px 24px 28px;min-height:0}
+.view{display:none} .view.on{display:block}
+.view.fill.on{display:flex;flex-direction:column;height:100%}
+
+.btn{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 14px;border-radius:8px;background:var(--ink-3);color:var(--text);font-weight:600;font-size:13.5px;white-space:nowrap}
+.btn:hover{background:var(--ink-4)}
+.btn.primary{background:var(--peony);color:var(--peony-ink)} .btn.primary:hover{background:var(--peony-hi)}
+.btn.go{background:var(--jade);color:#0d2119} .btn.go:hover{filter:brightness(1.08)}
+.btn.ghost{background:transparent;color:var(--mute)} .btn.ghost:hover{background:var(--ink-3);color:var(--text)}
+.btn.danger{background:var(--red-wash);color:var(--red)}
+.btn.sm{height:28px;padding:0 10px;font-size:12.5px;border-radius:7px}
+.btn svg{width:16px;height:16px}
+.chip{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:99px;font-size:12px;font-weight:600;background:var(--ink-3);color:var(--mute);white-space:nowrap;flex:none}
+.chip.jade{background:var(--jade-wash);color:var(--jade)} .chip.amber{background:var(--amber-wash);color:var(--amber)}
+.chip.peony{background:var(--peony-wash);color:var(--peony)} .chip.red{background:var(--red-wash);color:var(--red)}
+.chip svg{width:13px;height:13px}
+.muted{color:var(--mute)} .faint{color:var(--faint)}
+h2{font-size:15px;margin:0 0 12px;font-weight:700}
+.panel{background:var(--ink-1);border:1px solid var(--line-soft);border-radius:12px;padding:16px 18px}
+.bar{height:8px;border-radius:99px;background:var(--ink-4);overflow:hidden;display:flex}
+.bar i{display:block;height:100%}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;font-size:13px}
+.kv dt{color:var(--faint)} .kv dd{margin:0}
+
+/* ---------- library ---------- */
+.continue{display:grid;grid-template-columns:132px 1fr auto;gap:20px;align-items:center;padding:18px;border-radius:14px;
+  background:linear-gradient(120deg,rgba(228,111,159,.16),rgba(228,111,159,0) 60%),var(--ink-1);border:1px solid var(--line-soft)}
+.cover{width:132px;height:100px;border-radius:10px;display:grid;place-items:center;font:800 44px var(--ja);color:#fff;position:relative;overflow:hidden}
+.cover em{position:absolute;left:8px;bottom:6px;font:600 11px var(--ui);font-style:normal;opacity:.8}
+.continue h3{margin:0;font:700 22px var(--ja)}
+.continue .meta{display:flex;gap:8px;margin:8px 0 12px;flex-wrap:wrap}
+.continue .bar{max-width:420px}
+.continue .actions{display:flex;flex-direction:column;gap:8px}
+.lib-tools{display:flex;align-items:center;gap:10px;margin:26px 0 14px}
+.lib-tools h2{margin:0}
+.search{display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border-radius:8px;background:var(--ink-0);color:var(--faint);width:240px}
+.search input{background:none;border:0;outline:0;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px}
+.card{border-radius:12px;background:var(--ink-1);border:1px solid var(--line-soft);overflow:hidden;display:flex;flex-direction:column}
+.card:hover{border-color:var(--line)}
+.card .cover{width:auto;height:104px;border-radius:0}
+.card .body{padding:12px 14px 14px;display:flex;flex-direction:column;gap:8px}
+.card .t{font:700 15px var(--ja);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .row{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--faint)}
+.card .row .sp{flex:1}
+.card .acts{display:flex;gap:6px;margin-top:2px}
+.card.missing{opacity:.55}
+.card.empty{border-style:dashed;align-items:center;justify-content:center;gap:8px;color:var(--faint);min-height:212px;background:transparent}
+.card.empty:hover{color:var(--jade);border-color:var(--jade)}
+
+/* ---------- overview ---------- */
+.pipe{display:grid;grid-template-columns:repeat(4,1fr);gap:0;margin-bottom:20px;border-radius:12px;overflow:hidden;border:1px solid var(--line-soft)}
+.pipe .st{padding:14px 16px;background:var(--ink-1);border-right:1px solid var(--line-soft);display:flex;gap:12px;align-items:flex-start}
+.pipe .st:last-child{border-right:0}
+.pipe .n{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:12px;border:2px solid var(--faint);color:var(--faint);flex:none}
+.pipe .st.done .n{background:var(--jade);border-color:var(--jade);color:#0d2119}
+.pipe .st.now{background:linear-gradient(180deg,var(--peony-wash),transparent),var(--ink-1)}
+.pipe .st.now .n{border-color:var(--peony);color:var(--peony)}
+.pipe b{display:block;font-size:13.5px} .pipe span{font-size:12px;color:var(--faint)}
+.two{display:grid;grid-template-columns:1.25fr 1fr;gap:16px}
+.big{font-size:34px;font-weight:800;letter-spacing:-.5px;line-height:1}
+.legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:12px;font-size:12.5px;color:var(--mute)}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.miss{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.miss li{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;font-size:13px}
+.miss li:hover{background:var(--ink-3)}
+.miss .n2{min-width:44px;text-align:right;font-weight:700}
+.miss .ex{color:var(--faint);font-size:12px;margin-left:auto;max-width:46%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.callout{display:flex;gap:12px;align-items:center;padding:12px 14px;border-radius:10px;background:var(--amber-wash);color:#f3d6a6;font-size:13px;margin-bottom:16px}
+.callout svg{color:var(--amber)}
+.callout .sp{flex:1}
+
+/* ---------- translate ---------- */
+.run{display:grid;grid-template-columns:1fr 300px;gap:16px}
+.runhead{display:flex;align-items:flex-end;gap:16px;margin-bottom:14px}
+.runhead .eta{margin-left:auto;text-align:right;color:var(--faint);font-size:12.5px}
+.feed{display:flex;flex-direction:column;gap:6px;max-height:420px;overflow:auto}
+.ln{display:grid;grid-template-columns:1fr 1fr 110px;gap:14px;padding:10px 12px;border-radius:10px;background:var(--ink-1);border:1px solid var(--line-soft);font-size:13.5px;align-items:start}
+.ln .src{color:var(--mute)} .ln .who{font:600 12px var(--ui);color:var(--faint);display:block;margin-bottom:2px}
+.ln .res{justify-self:end}
+.ln.kept{border-color:rgba(227,168,75,.35)}
+.ln.new{animation:in .35s ease-out}
+@keyframes in{from{opacity:0;transform:translateY(-6px)}}
+.stat{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line-soft);font-size:13px}
+.stat:last-child{border-bottom:0}
+.seg{display:inline-flex;padding:3px;border-radius:9px;background:var(--ink-0);gap:2px}
+.seg button{height:28px;padding:0 12px;border-radius:7px;color:var(--mute);font-size:12.5px;font-weight:600}
+.seg button.on{background:var(--ink-4);color:var(--text)}
+.console{margin-top:14px;border-radius:10px;background:#121317;border:1px solid var(--line-soft);font:12px/1.6 var(--mono);color:#b7b5c2;padding:10px 12px;max-height:120px;overflow:auto}
+.console .w{color:var(--amber)} .console .g{color:var(--jade)}
+
+/* ---------- review ---------- */
+.rv{display:grid;grid-template-columns:1fr 340px;gap:0;height:100%;min-height:0;margin:-22px -24px -28px}
+.rv-list{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid var(--line-soft)}
+.filters{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line-soft);flex-wrap:wrap}
+.filters .chip{cursor:pointer} .filters .chip.sel{background:var(--ink-4);color:var(--text)}
+.filters .search{margin-left:auto;width:220px}
+.replace{display:flex;align-items:center;gap:8px;padding:10px 16px;background:var(--ink-1);border-bottom:1px solid var(--line-soft)}
+.replace .in{display:flex;align-items:center;height:30px;padding:0 10px;border-radius:7px;background:var(--ink-0);border:1px solid var(--line-soft);width:150px}
+.replace .in input{background:none;border:0;outline:0;width:100%;font-family:var(--zh)}
+.replace .hits{color:var(--faint);font-size:12.5px}
+.rows{flex:1;overflow:auto}
+.r{display:grid;grid-template-columns:54px 1fr 1fr 150px;gap:14px;padding:9px 16px;border-bottom:1px solid var(--line-soft);font-size:13.5px;align-items:start;cursor:pointer}
+.r:hover{background:var(--ink-3)} .r.sel{background:var(--peony-wash);box-shadow:inset 3px 0 0 var(--peony)}
+.r .no{color:var(--faint);font-size:12px;padding-top:2px}
+.r .chip{justify-self:start}
+.rv{flex:1}
+.r .spk{display:block;color:var(--faint);font:600 11.5px var(--ja);margin-bottom:1px}
+.r .src{color:var(--mute)}
+.r .tr .hl{background:rgba(228,111,159,.28);border-radius:3px;padding:0 1px}
+.r.keptr .tr{color:var(--mute)}
+.drawer{display:flex;flex-direction:column;min-height:0;overflow:auto;background:var(--ink-1)}
+.drawer .hd{padding:16px 18px 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.drawer .sec{padding:8px 18px 14px}
+.drawer label{display:block;color:var(--faint);font-size:12px;font-weight:600;margin-bottom:6px}
+.box{border-radius:10px;background:var(--ink-0);border:1px solid var(--line-soft);padding:10px 12px;font-size:14px;line-height:1.6}
+.box.edit{background:var(--ink-2);border-color:var(--line);outline:0;min-height:70px}
+.box.rej{border-color:rgba(227,168,75,.35)}
+.ctx{display:flex;flex-direction:column;gap:6px;font-size:12.5px}
+.ctx div{padding:6px 8px;border-radius:7px;background:var(--ink-2)}
+.drawer .foot{margin-top:auto;padding:14px 18px;border-top:1px solid var(--line-soft);display:flex;gap:8px}
+
+/* ---------- patch ---------- */
+.backup{display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:center;padding:12px 14px;border-radius:10px;background:var(--ink-1);border:1px solid var(--line-soft);margin-bottom:8px;font-size:13px}
+.backup b{font-size:13.5px}
+.check{display:flex;gap:10px;align-items:flex-start;padding:8px 0;font-size:13px}
+.check svg{width:18px;height:18px;color:var(--jade);margin-top:1px}
+.check.warn svg{color:var(--amber)}
+
+/* ---------- providers ---------- */
+.pform{display:grid;grid-template-columns:1fr 1fr;gap:14px 16px}
+.field label{display:block;color:var(--faint);font-size:12px;font-weight:600;margin-bottom:6px}
+.field .in{height:36px;border-radius:8px;background:var(--ink-0);border:1px solid var(--line-soft);display:flex;align-items:center;padding:0 12px;gap:8px}
+.field .in input{background:none;border:0;outline:0;width:100%}
+.field .in .chev{margin-left:auto;color:var(--faint)}
+.field.full{grid-column:1/-1}
+.field .help{color:var(--faint);font-size:12px;margin-top:6px}
+.choices{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.choice{padding:10px 12px;border-radius:10px;border:1px solid var(--line-soft);background:var(--ink-0);text-align:left}
+.choice b{display:block;font-size:13px} .choice span{font-size:12px;color:var(--faint)}
+.choice.on{border-color:var(--peony);background:var(--peony-wash)}
+.speed{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;align-items:end;height:150px;padding:8px 4px 0}
+.speed .col{display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
+.speed .b{width:100%;max-width:46px;border-radius:7px 7px 3px 3px;background:var(--ink-4)}
+.speed .col.best .b{background:var(--peony)}
+.speed .col.dead .b{background:var(--red-wash);outline:1px dashed var(--red)}
+.speed small{font-size:11.5px;color:var(--faint)} .speed .v{font-size:12px;font-weight:700}
+.fb{display:flex;flex-direction:column;gap:6px}
+.fb .it{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;background:var(--ink-0);font-size:13px}
+.fb .grip{color:var(--faint);cursor:grab}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line-soft);margin-bottom:18px}
+.tabs button{padding:10px 12px;color:var(--mute);font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs button.on{color:var(--text);border-color:var(--peony)}
+
+/* ---------- live ---------- */
+.livehead{display:flex;align-items:center;gap:16px;padding:16px 18px;border-radius:12px;background:var(--ink-1);border:1px solid var(--line-soft);margin-bottom:16px}
+.pulse{width:12px;height:12px;border-radius:50%;background:var(--jade);box-shadow:0 0 0 0 rgba(76,193,146,.5);animation:pulse 2s infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 10px rgba(76,193,146,0)}100%{box-shadow:0 0 0 0 rgba(76,193,146,0)}}
+.lv{display:grid;grid-template-columns:70px 1fr 1fr 64px;gap:12px;padding:8px 12px;border-bottom:1px solid var(--line-soft);font-size:13px}
+.lv .t{color:var(--faint);font-size:12px}
+.lv .hit{font-size:11.5px;color:var(--faint);text-align:right}
+.lv .hit.c{color:var(--jade)}
+
+/* ---------- v2: one labelled sidebar, game picker in the top bar ---------- */
+.app{grid-template-columns:232px 1fr}
+.sb{background:var(--ink-1);display:flex;flex-direction:column;min-height:0;border-right:1px solid #15161a}
+.brand{display:flex;align-items:center;gap:10px;height:56px;padding:0 16px;font-weight:800;font-size:15px}
+.brand small{display:block;font-weight:500;font-size:11.5px;color:var(--faint)}
+.logo{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:var(--peony);color:var(--peony-ink);font:800 16px var(--ja)}
+.sb-body{flex:1;overflow:auto;padding:6px 10px}
+.sb-foot{padding:8px 10px 12px;border-top:1px solid var(--line-soft)}
+.nav .count .dot{display:inline-block}
+.top{position:relative;z-index:5}
+.top .tools{position:absolute;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px}
+.picker-wrap{position:relative}
+.picker{display:flex;align-items:center;gap:9px;height:36px;padding:0 10px 0 6px;border-radius:10px;background:var(--ink-0);border:1px solid var(--line-soft);font-weight:600;min-width:260px}
+.picker:hover{border-color:var(--line)}
+.picker .pct{margin-left:auto;font-size:12px;color:var(--jade);font-weight:700}
+.picker .chev,.pill .chev{width:16px;height:16px;color:var(--faint)}
+.gi{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;color:#fff;font:700 12.5px var(--ja);flex:none}
+.pill{display:flex;align-items:center;gap:8px;height:36px;padding:0 10px 0 12px;border-radius:10px;background:var(--ink-0);border:1px solid var(--line-soft);font-weight:600;font-size:13px}
+.pill:hover{border-color:var(--line)}
+.pop{position:absolute;top:44px;left:0;width:340px;z-index:20;background:var(--ink-1);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 18px 40px rgba(0,0,0,.5)}
+.pop-h{padding:8px 10px 6px;font-size:12px;color:var(--faint);font-weight:600}
+.pg{display:grid;grid-template-columns:auto 1fr 70px;gap:10px;align-items:center;width:100%;padding:8px 10px;border-radius:8px;text-align:left}
+.pg:hover,.pg.on{background:var(--ink-3)}
+.pg b{display:block;font-size:13.5px;font-weight:600} .pg span{font-size:12px;color:var(--faint)}
+.pg .gi{width:30px;height:30px;border-radius:8px;font-size:14px;color:#fff}
+.mini{height:5px;border-radius:99px;background:var(--ink-4);overflow:hidden} .mini i{display:block;height:100%}
+.pg.add{grid-template-columns:auto 1fr;border-top:1px solid var(--line-soft);border-radius:0 0 8px 8px;margin-top:4px;color:var(--jade)}
+.pg.add .gi{background:var(--jade-wash);color:var(--jade);font-family:var(--ui)}
+.pg.add b{color:var(--jade)}
+.provgrid{display:grid;grid-template-columns:250px 1fr;gap:20px;align-items:start}
+.plist{display:flex;flex-direction:column;gap:2px;position:sticky;top:0}
+.dhead{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.ph{display:flex;align-items:center;gap:8px;margin-bottom:8px}.ph h2{margin:0}
+.sub2{color:var(--faint);font-size:12px;font-weight:600;margin:16px 0 6px}
+.bk{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:8px;background:var(--ink-2);margin-bottom:6px;font-size:13px}
+.ggroup[hidden]{display:none}
+.kpi{text-align:right;margin-left:22px}.kpi b{display:block;font-size:20px;font-weight:800}.kpi span{font-size:12px;color:var(--faint)}
+.logbox{margin-top:14px;border-radius:10px;border:1px solid var(--line-soft);background:#121317;overflow:hidden}
+.loghead{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 12px;border-bottom:1px solid var(--line-soft);background:var(--ink-1)}
+.logbox .console{margin:0;border:0;border-radius:0;max-height:150px}
+.console .l{color:#d8d6e2}.console .s{color:var(--faint)}
+.tog{display:inline-flex;align-items:center;gap:10px;font-size:13px;color:var(--mute);cursor:pointer;margin-right:6px}
+.tog input{display:none}.tog span{width:34px;height:20px;border-radius:99px;background:var(--ink-4);position:relative;transition:background .15s}
+.tog span::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--text);transition:transform .15s}
+.tog input:checked+span{background:var(--jade)}.tog input:checked+span::after{transform:translateX(14px)}
+.drop{display:flex;align-items:center;gap:16px;padding:22px;border-radius:12px;border:1.5px dashed var(--line);background:var(--ink-1);color:var(--mute)}
+.viewseg button{padding:0 9px;display:grid;place-items:center}.viewseg svg{width:16px;height:16px}
+/* compact grid: smaller tiles, same content */
+.grid.compact{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.grid.compact .cover{height:64px;font-size:28px}
+.grid.compact .body{padding:9px 10px 10px;gap:6px}
+.grid.compact .t{font-size:13.5px}
+.grid.compact .row{font-size:11.5px}.grid.compact .row .chip{display:none}
+.grid.compact .acts .btn{height:26px;padding:0 9px;font-size:12px}
+.grid.compact .card.missing .faint{display:none}
+.grid.compact .card.empty{min-height:150px}
+/* list: one row per game */
+.grid.list{grid-template-columns:1fr;gap:6px}
+.grid.list .card{flex-direction:row;align-items:center;padding:8px 12px 8px 8px;gap:14px}
+.grid.list .cover{width:44px;height:44px;border-radius:10px;font-size:20px;flex:none}
+.grid.list .body{flex:1;flex-direction:row;align-items:center;gap:18px;padding:0;min-width:0}
+.grid.list .t{flex:1.4;min-width:0}
+.grid.list .row{flex:1;min-width:0}
+.grid.list .bar{width:150px;flex:none}
+.grid.list .card.missing .faint{display:none}
+.grid.list .acts{margin:0;width:170px;justify-content:flex-end}
+.grid.list .body{display:grid;grid-template-columns:1.3fr 1.2fr 150px 170px}
+.grid.list .card.empty{min-height:56px;flex-direction:row;padding:0 16px;justify-content:flex-start}
+.grid.list .card.empty span{margin-left:6px}
+
+/* ---------- helper bubble (new) ---------- */
+.app{position:relative}
+.hb{position:absolute;right:18px;bottom:18px;z-index:30;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;background:#d3d2da;color:var(--ink-0);box-shadow:0 10px 28px rgba(0,0,0,.5)}
+.hb:hover{background:#e6e5eb} .hb svg{width:22px;height:22px}
+.hp{position:absolute;right:18px;bottom:18px;transform-origin:calc(100% - 24px) calc(100% - 24px);animation:hpop .18s ease-out;z-index:31;width:324px;height:500px;display:flex;flex-direction:column;border-radius:14px;overflow:hidden;background:var(--ink-1);border:1px solid var(--line);box-shadow:0 24px 60px rgba(0,0,0,.6)}
+@keyframes hpop{from{transform:scale(.12);border-radius:200px;opacity:.4}}
+.app.low .hb,.app.low .hp{bottom:78px}
+.hp[hidden],.hb[hidden]{display:none}
+.hp-h{display:flex;align-items:center;gap:4px;padding:8px 8px 8px 10px;border-bottom:1px solid var(--line-soft)}
+.hp-h button{height:30px;padding:0 11px;border-radius:7px;color:var(--mute);font-weight:600;font-size:13px}
+.hp-h button:hover{color:var(--text)} .hp-h button.on{background:var(--ink-4);color:var(--text)}
+.hp-h .n{color:var(--faint);font-weight:500;margin-left:4px}
+.hp-b{flex:1;min-height:0;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.hp-b>*{flex:none}
+.me{align-self:flex-end;max-width:85%;padding:7px 11px;border-radius:12px 12px 3px 12px;background:var(--ink-4);font-size:13.5px}
+.ai{max-width:95%;font-size:13.5px;color:var(--text)} .ai.dim{color:var(--faint)}
+.pc{border:1px solid var(--line);border-radius:10px;background:var(--ink-2);padding:11px 12px;font-size:13px;display:flex;flex-direction:column;gap:8px}
+.pc .w{font-size:16px;font-weight:700} .pc .w i{font-style:normal;color:var(--faint);font-weight:400;margin:0 6px}
+.pc .k{font:500 12px var(--ui);color:var(--faint);margin-left:8px}
+.pc label{display:flex;gap:8px;align-items:center;color:var(--mute);cursor:pointer} .pc input[type=checkbox]{accent-color:var(--peony);width:15px;height:15px;margin:0}
+.pc .bt{display:flex;gap:6px;flex-wrap:wrap}
+.pc details summary{cursor:pointer;color:var(--mute)} .pc details div{padding:6px 0 0;display:flex;flex-direction:column;gap:5px}
+.pc.done{border-color:rgba(76,193,146,.4)}
+.pbar{height:5px;border-radius:9px;background:var(--ink-4);overflow:hidden} .pbar i{display:block;height:100%;width:0;background:var(--peony);transition:width .25s}
+.hp-f{padding:8px 10px 10px;border-top:1px solid var(--line-soft)}
+.hp-f .c{font-size:12px;color:var(--faint);margin:0 2px 6px;display:flex} .hp-f .c span{flex:1}
+.hp-f .c button{color:var(--faint);font-size:12px} .hp-f .c button:hover{color:var(--text)}
+.hp-f .i{display:flex;gap:6px} .hp-f input,.wl input{flex:1;min-width:0;height:34px;padding:0 11px;border-radius:8px;border:1px solid var(--line);background:var(--ink-0);font-size:13.5px}
+.hp-f .i .btn{padding:0 11px}
+.wl{display:grid;grid-template-columns:1fr 1fr auto auto;gap:7px 8px;align-items:center;font-size:13.5px}
+.wl input{height:30px;width:100%;padding:0 8px} .wl .k{color:var(--faint);font-size:12px} .wl button{color:var(--faint);padding:2px 6px} .wl button:hover{color:var(--red)}
+</style>
+</head>
+<body>
+
+<p class="note"><b>Helper bubble mockup.</b> Scripted answers, no model. Click the grey bubble, press Send, then the card buttons. Switch game at the top to see the chat clear.</p>
+
+<div class="app" id="app">
+
+  <!-- ===== rail ===== -->
+  <aside class="sb">
+    <div class="brand"><span class="logo" lang="ja">訳</span><div>RPG-Translator<small>Japanese games into Chinese</small></div></div>
+    <nav class="sb-body" aria-label="Pages">
+      <button class="nav on" data-view="library"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>Library <span class="count">9</span></button>
+      <div class="ggroup" data-kind="rpg">
+      <div class="group" lang="ja">聖剣の村</div>
+      <button class="nav" data-view="g-overview"><svg viewBox="0 0 24 24"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>Overview <span class="count"><span class="dot ok"></span></span></button>
+      <button class="nav" data-view="g-translate"><svg viewBox="0 0 24 24"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>Translate <span class="count">395 left</span></button>
+      <button class="nav" data-view="g-review"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Review <span class="count warn">12 kept</span></button>
+      </div>
+      <div class="ggroup" data-kind="unity" hidden>
+      <div class="group">kokageASMR</div>
+      <button class="nav" data-view="u-overview"><svg viewBox="0 0 24 24"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>Overview <span class="count"><span class="dot ok"></span></span></button>
+      <button class="nav" data-view="u-lines"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Lines seen <span class="count">1,204</span></button>
+      </div>
+      <div class="group">Tools</div>
+      <button class="nav" data-view="providers"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>Providers <span class="count"><span class="dot ok"></span></span></button>
+      <button class="nav" data-view="live"><svg viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4"/><circle cx="12" cy="12" r="1.6"/></svg>Live server <span class="count">on <span class="dot ok"></span></span></button>
+      <button class="nav" data-view="mtool"><svg viewBox="0 0 24 24"><path d="M14 3v5h5M5 3h9l5 5v13H5z"/></svg>MTool export</button>
+    </nav>
+    <div class="sb-foot"><button class="nav" data-view="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>Settings</button></div>
+  </aside>
+
+  <!-- ===== main ===== -->
+  <main class="main">
+
+    <!-- library -->
+    <section class="view on" data-view="library">
+      <header class="top"><div class="tools"></div><h1>All games</h1><span class="sp"></span>
+        <button class="btn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add game</button></header>
+      <div class="content">
+        <div class="continue">
+          <div class="cover" style="background:linear-gradient(140deg,#e46f9f,#8a4fd1)">カ<em>RPG Maker MZ</em></div>
+          <div>
+            <div class="faint" style="font-size:12.5px">Last opened today, 08:07</div>
+            <h3 lang="ja">聖剣の村</h3>
+            <div class="meta"><span class="chip jade"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>Patched</span><span class="chip amber">12 kept in Japanese</span><span class="chip">395 new lines found</span></div>
+            <div class="bar"><i style="width:96%;background:var(--jade)"></i><i style="width:1%;background:var(--amber)"></i></div>
+            <div class="faint" style="font-size:12.5px;margin-top:6px">12,921 of 13,156 lines translated</div>
+          </div>
+          <div class="actions">
+            <button class="btn go" style="height:40px;padding:0 20px"><svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></svg>Play</button>
+            <button class="btn" data-go="game">Open project</button>
+          </div>
+        </div>
+
+        <div class="lib-tools"><h2>All games</h2><span class="sp" style="flex:1"></span>
+          <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input placeholder="Find a game"></div>
+          <div class="seg"><button class="on">Recent</button><button>Name</button><button>Progress</button></div>
+          <div class="seg viewseg" role="group" aria-label="View"><button class="on" data-lay="" title="Grid" aria-label="Grid"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg></button><button data-lay="compact" title="Compact grid" aria-label="Compact grid"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="10" y="3" width="5" height="5" rx="1"/><rect x="17" y="3" width="4" height="5" rx="1"/><rect x="3" y="10" width="5" height="5" rx="1"/><rect x="10" y="10" width="5" height="5" rx="1"/><rect x="17" y="10" width="4" height="5" rx="1"/><rect x="3" y="17" width="5" height="4" rx="1"/><rect x="10" y="17" width="5" height="4" rx="1"/></svg></button><button data-lay="list" title="List" aria-label="List"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button></div>
+        </div>
+
+        <div class="grid">
+          <div class="card">
+            <div class="cover" style="background:linear-gradient(140deg,#e46f9f,#8a4fd1)">カ</div>
+            <div class="body"><div class="t" lang="ja">聖剣の村</div>
+              <div class="row">RPG Maker MZ<span class="sp"></span><span class="chip jade">Patched</span></div>
+              <div class="bar"><i style="width:98%;background:var(--jade)"></i></div>
+              <div class="acts"><button class="btn sm go">Play</button><button class="btn sm" data-go="game">Open</button></div></div>
+          </div>
+          <div class="card">
+            <div class="cover" style="background:linear-gradient(140deg,#f0a35c,#d4566a)">ネ</div>
+            <div class="body"><div class="t" lang="ja">ネコノコノマチ</div>
+              <div class="row">RPG Maker MV<span class="sp"></span><span class="chip peony">Translating</span></div>
+              <div class="bar"><i style="width:41%;background:var(--peony)"></i></div>
+              <div class="acts"><button class="btn sm go">Play</button><button class="btn sm" data-go="game">Open</button></div></div>
+          </div>
+          <div class="card">
+            <div class="cover" style="background:linear-gradient(140deg,#4fb6c9,#3d63c9)">妹</div>
+            <div class="body"><div class="t" lang="ja">妹のいる生活</div>
+              <div class="row">Wolf RPG 3.14<span class="sp"></span><span class="chip">Not extracted</span></div>
+              <div class="bar"></div>
+              <div class="acts"><button class="btn sm go">Play</button><button class="btn sm" data-go="game">Open</button></div></div>
+          </div>
+          <div class="card">
+            <div class="cover" style="background:linear-gradient(140deg,#5bc28f,#2f7f86);font-family:var(--ui)">K</div>
+            <div class="body"><div class="t">kokageASMR</div>
+              <div class="row">Unity, translated live<span class="sp"></span><span class="chip jade">Plugin on</span></div>
+              <div class="bar"><i style="width:100%;background:var(--sky)"></i></div>
+              <div class="acts"><button class="btn sm go">Play</button><button class="btn sm" data-go="live">Live server</button></div></div>
+          </div>
+          <div class="card">
+            <div class="cover" style="background:linear-gradient(140deg,#b06ad8,#5c4bd1)">魔</div>
+            <div class="body"><div class="t" lang="ja">魔法少女ミルキー</div>
+              <div class="row">RPG Maker VX Ace<span class="sp"></span><span class="chip">Not extracted</span></div>
+              <div class="bar"></div>
+              <div class="acts"><button class="btn sm go">Play</button><button class="btn sm" data-go="game">Open</button></div></div>
+          </div>
+          <div class="card">
+            <div class="cover" style="background:linear-gradient(140deg,#e0b04f,#c06b3a)">雪</div>
+            <div class="body"><div class="t" lang="ja">雪国の湯けむり旅館</div>
+              <div class="row">RPG Maker MZ<span class="sp"></span><span class="chip jade">Patched</span></div>
+              <div class="bar"><i style="width:100%;background:var(--jade)"></i></div>
+              <div class="acts"><button class="btn sm go">Play</button><button class="btn sm" data-go="game">Open</button></div></div>
+          </div>
+          <div class="card">
+            <div class="cover" style="background:linear-gradient(140deg,#5f9ad8,#3a4fa8)">夏</div>
+            <div class="body"><div class="t" lang="ja">なつやすみ日記</div>
+              <div class="row">Wolf RPG 2.2<span class="sp"></span><span class="chip peony">Translating</span></div>
+              <div class="bar"><i style="width:12%;background:var(--peony)"></i></div>
+              <div class="acts"><button class="btn sm go">Play</button><button class="btn sm" data-go="game">Open</button></div></div>
+          </div>
+          <div class="card missing">
+            <div class="cover" style="background:linear-gradient(140deg,#7b7a86,#4a4955);font-family:var(--ui)">N</div>
+            <div class="body"><div class="t">Nekomimi</div>
+              <div class="row">Folder missing<span class="sp"></span></div>
+              <div class="faint" style="font-size:12px">Moved or on a drive that is not connected.</div>
+              <div class="acts"><button class="btn sm">Find folder</button><button class="btn sm ghost">Remove</button></div></div>
+          </div>
+          <button class="card empty"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add a game folder<span style="font-size:12px">or drop one anywhere</span></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- game: overview -->
+    <section class="view" data-view="g-overview">
+      <header class="top"><div class="tools"></div><h1>Overview</h1><span class="sub">RPG Maker MZ</span><span class="sp"></span>
+        <button class="btn go"><svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></svg>Play</button></header>
+      <div class="content">
+        <div class="callout"><svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          <span>The game is patched. Roll back before you extract again, or the patched text is read as the source.</span><span class="sp"></span><button class="btn sm">Roll back</button></div>
+        <div class="panel">
+          <div style="display:flex;align-items:center;gap:16px">
+            <div><div style="display:flex;align-items:baseline;gap:10px"><span class="big">98%</span><span class="muted">12,921 of 13,156 lines translated</span></div></div>
+            <span style="flex:1"></span>
+            <button class="btn primary" data-sub-go="g-translate">Translate 395 new lines</button><button class="btn" data-sub-go="g-review">Review 12 kept</button>
+          </div>
+          <div class="bar" style="margin-top:14px;height:10px"><i style="width:96.4%;background:var(--jade)"></i><i style="width:.4%;background:var(--sky)"></i><i style="width:.2%;background:var(--amber)"></i><i style="width:3%;background:var(--peony)"></i></div>
+          <div class="legend"><span><i style="background:var(--jade)"></i>Translated 12,920</span><span><i style="background:var(--sky)"></i>Edited by you 1</span><span><i style="background:var(--amber)"></i>Kept 12</span><span><i style="background:var(--peony)"></i>New 395</span><span><i style="background:var(--ink-4)"></i>Nothing to translate 234</span></div>
+        </div>
+        <div class="two" style="margin-top:16px;grid-template-columns:1fr 1fr">
+          <div class="panel">
+            <div class="ph"><h2>Extract</h2><span class="chip jade">Done</span><span style="flex:1"></span><button class="btn sm">Extract again</button></div>
+            <div class="muted" style="font-size:13px">13,156 lines read today at 08:07. 395 of them are new since last time: achievement text and speaker names.</div>
+            <div class="sub2">Not extracted, will stay Japanese</div>
+            <ul class="miss">
+              <li><span class="n2">181</span>Set variable text<span class="ex" lang="ja">"なし"</span></li>
+              <li><span class="n2">136</span>Script text<span class="ex" lang="ja">skt_learn(2, "エロスキル"…</span></li>
+              <li><span class="n2">7</span>Achievement categories<span class="ex" lang="ja">プロローグ</span></li>
+              <li><span class="n2">6</span>Variable limits, labels<span class="ex" lang="ja">メス欲</span></li>
+            </ul>
+            <div class="faint" style="font-size:12px;margin:8px 10px 0">12,584 more in comments and editor labels. Players never see those.</div>
+          </div>
+          <div class="panel">
+            <div class="ph"><h2>Patch</h2><span class="chip jade">Patched</span><span style="flex:1"></span><button class="btn sm">Roll back</button><button class="btn sm primary">Patch game</button></div>
+            <div class="muted" style="font-size:13px">Patched Dec 19 at 22:48, 134 files. The 395 new lines are not in the game yet.</div>
+            <div class="sub2">Every patch</div>
+            <div class="check"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><div>Backs up each file it changes first</div></div>
+            <div class="check"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><div>Reads the result back; one wrong line and nothing is written</div></div>
+            <div class="check warn"><svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg><div>Leaves the 12 kept lines in Japanese</div></div>
+            <div class="sub2">Backups</div>
+            <div class="bk"><span><b>Dec 19, 22:48</b> <span class="faint">134 files</span></span><span class="chip jade">In the game</span></div>
+            <div class="bk"><span><b>Dec 19, 21:12</b> <span class="faint">132 files</span></span><span class="chip">Rolled back</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- game: translate -->
+    <section class="view" data-view="g-translate">
+      <header class="top"><div class="tools"></div><h1>Translate</h1><span class="sp"></span>
+        <button class="btn danger"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Stop after this batch</button></header>
+      <div class="content">
+        <div class="run">
+          <div>
+            <div class="runhead">
+              <div><div class="faint" style="font-size:12.5px">Translating names, then lines</div><div class="big" style="font-size:28px">212 <span class="muted" style="font-size:15px;font-weight:600">of 652</span></div></div>
+              <div class="eta">About 6 min left<br>gemma4-mero, 8 at once</div>
+            </div>
+            <div class="bar" style="height:10px;margin-bottom:16px"><i style="width:32.5%;background:var(--peony)"></i></div>
+            <div class="feed">
+              <div class="ln new"><div><span class="who" lang="ja">Achievement title</span><span class="src" lang="ja">夜の公園でオナニーするA</span></div><div lang="zh-Hant">在夜晚的公園裡自慰A</div><span class="res chip jade">ok</span></div>
+              <div class="ln"><div><span class="who" lang="ja">Speaker name</span><span class="src" lang="ja">囲う会メンバーB</span></div><div lang="zh-Hant">包養會成員B</div><span class="res chip jade">ok</span></div>
+              <div class="ln kept"><div><span class="who" lang="ja">葉月</span><span class="src" lang="ja">『ねぇ？ 半分払うから全身の葉月ぱんつ見せてー』</span></div><div class="muted" lang="zh-Hant">『吶？我付一半的錢，所以讓我看葉月全身的內褲嘛ー』</div><span class="res chip amber">Japanese left: ー</span></div>
+              <div class="ln"><div><span class="who" lang="ja">Achievement hint</span><span class="src" lang="ja">中庭にいる黒崎くんに話しかけてみよう</span></div><div lang="zh-Hant">試著和在中庭的黑崎君說話吧</div><span class="res chip jade">ok</span></div>
+              <div class="ln"><div><span class="who" lang="ja">Speaker name</span><span class="src" lang="ja">ガラの悪い生徒</span></div><div lang="zh-Hant">態度惡劣的學生</div><span class="res chip peony">thought, ok</span></div>
+            </div>
+            <div class="logbox">
+              <div class="loghead"><b>Log</b><span class="faint" style="font-size:12px">saved to the project folder too</span><span style="flex:1"></span>
+                <div class="seg logseg"><button data-lv="full">Full</button><button data-lv="normal" class="on">Normal</button><button data-lv="less">Less</button></div></div>
+              <div class="console" data-log></div>
+            </div>
+          </div>
+          <div class="panel" style="align-self:start">
+            <h2>This run</h2>
+            <div class="stat"><span class="muted">Translated</span><b style="color:var(--jade)">205</b></div>
+            <div class="stat"><span class="muted">Kept in Japanese</span><b style="color:var(--amber)">3</b></div>
+            <div class="stat"><span class="muted">No answer, retried later</span><b>4</b></div>
+            <div class="stat"><span class="muted">Saved by a thinking retry</span><b style="color:var(--peony)">6</b></div>
+            <h2 style="margin-top:18px">Brain</h2>
+            <div class="field"><div class="in" style="height:34px"><span class="dot ok"></span>gemma4-mero<svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div></div>
+            <div style="margin-top:10px" class="faint">Thinking</div>
+            <div class="seg" style="margin-top:6px"><button>Off</button><button class="on">Retries only</button><button>Every line</button></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- game: review -->
+    <section class="view fill" data-view="g-review">
+      <header class="top"><div class="tools"></div><h1>Review</h1><span class="sub">13,156 lines</span><span class="sp"></span>
+        <button class="btn ghost"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></svg>Undo replace</button></header>
+      <div class="content" style="display:flex;flex-direction:column">
+        <div class="rv">
+          <div class="rv-list">
+            <div class="filters">
+              <span class="chip sel">All</span><span class="chip amber">Kept 12</span><span class="chip">Edited 607</span><span class="chip">New 395</span><span class="chip">Flagged 3</span><span class="chip" data-offcount>Off-list 9</span>
+              <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input placeholder="Search lines or scene"></div>
+            </div>
+            <div class="replace">
+              <svg viewBox="0 0 24 24" style="color:var(--faint)"><path d="M4 7h11M4 7l3-3M4 7l3 3M20 17H9M20 17l-3-3M20 17l-3 3"/></svg>
+              <div class="in"><input value="" lang="zh-Hant"></div><span class="faint">to</span><div class="in"><input value="" lang="zh-Hant"></div>
+              <span class="hits"></span><span style="flex:1"></span><button class="btn sm primary">Replace all</button>
+            </div>
+            <div class="rows">
+<div class="r sel" data-off><span class="no">212</span><div><span class="spk" lang="ja">村長</span><span class="src" lang="ja">あの聖剣は北の神殿に眠っておる</span></div><div class="tr" lang="zh-Hant">那把<span class="hl" data-w>神聖之劍</span>沉睡在北方神殿</div><span class="chip peony">off-list</span></div>
+<div class="r "><span class="no">213</span><div><span class="spk" lang="ja">アリス</span><span class="src" lang="ja">本当に抜けるのかな……</span></div><div class="tr" lang="zh-Hant">真的拔得出來嗎……</div><span class="chip ">ok</span></div>
+<div class="r " data-off><span class="no">214</span><div><span class="src" lang="ja">聖剣を手に入れた！</span></div><div class="tr" lang="zh-Hant">獲得了<span class="hl" data-w>神聖之劍</span>！</div><span class="chip peony">off-list</span></div>
+<div class="r "><span class="no">215</span><div><span class="spk" lang="ja">アリス</span><span class="src" lang="ja">すごい、光ってる！</span></div><div class="tr" lang="zh-Hant">好厲害，在發光！</div><span class="chip ">ok</span></div>
+<div class="r "><span class="no">216</span><div><span class="src" lang="ja">やくそうを3個手に入れた</span></div><div class="tr" lang="zh-Hant">獲得了3個藥草</div><span class="chip ">ok</span></div>
+<div class="r " data-off><span class="no">217</span><div><span class="spk" lang="ja">村長</span><span class="src" lang="ja">聖剣に選ばれし者よ</span></div><div class="tr" lang="zh-Hant">被<span class="hl" data-w>聖之劍</span>選中之人啊</div><span class="chip peony">off-list</span></div>
+<div class="r "><span class="no">218</span><div><span class="spk" lang="ja">ガルド</span><span class="src" lang="ja">聖剣だと？ 笑わせるな</span></div><div class="tr" lang="zh-Hant">聖刀？別笑死人了</div><span class="chip ">edited</span></div>
+<div class="r "><span class="no">219</span><div><span class="spk" lang="ja">アリス</span><span class="src" lang="ja">宿屋に戻ろうか</span></div><div class="tr" lang="zh-Hant">我們回旅館吧</div><span class="chip ">ok</span></div>
+            </div>
+          </div>
+          <div class="drawer">
+            <div class="hd"><b>Line 212</b><span class="chip peony" data-offchip>off-list</span><span class="faint" style="font-size:12px;margin-left:auto">Map012:4</span></div>
+            <div class="sec"><label>Japanese</label><div class="box" lang="ja">あの聖剣は北の神殿に眠っておる</div></div>
+            <div class="sec"><label>Your translation</label><div class="box edit" contenteditable="true" lang="zh-Hant" data-drawer>那把神聖之劍沉睡在北方神殿</div></div>
+            <div class="sec"><label>Before this line</label><div class="ctx"><div lang="zh-Hant">愛麗絲：村長，傳說是真的嗎？</div><div lang="zh-Hant">村長：是啊，老夫親眼見過。</div></div></div>
+            <div class="foot"><button class="btn primary">Save</button><button class="btn">Translate again</button><span style="flex:1"></span><button class="btn ghost" title="Flag">Flag</button></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- game: patch -->
+    <section class="view" data-view="g-patch">
+      <header class="top"><div class="tools"></div><h1>Patch</h1><span class="sub" lang="ja">聖剣の村</span><span class="sp"></span>
+        <button class="btn primary">Patch game</button></header>
+      <div class="content">
+        <div class="two">
+          <div class="panel">
+            <h2>Before writing, the app checks</h2>
+            <div class="check"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><div>Every changed file is copied to a backup first<div class="faint" style="font-size:12px">D:\…\聖剣の村_ver1.00\_rpgt_backups</div></div></div>
+            <div class="check"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><div>The patched copy is read back; if one line comes back different, nothing is written</div></div>
+            <div class="check"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><div>Achievement ids, plugin settings and lookup names stay untouched</div></div>
+            <div class="check warn"><svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg><div>12 kept lines stay in Japanese. Fix them in Review first, or patch anyway.</div></div>
+          </div>
+          <div>
+            <h2>Backups</h2>
+            <div class="backup"><div><b>Dec 19, 22:48</b><div class="faint">134 files, applied</div></div><span class="chip jade">Current</span><button class="btn sm">Roll back</button></div>
+            <div class="backup"><div><b>Dec 19, 21:12</b><div class="faint">132 files, rolled back</div></div><span class="chip">Old</span><button class="btn sm ghost">Delete</button></div>
+            <div class="faint" style="font-size:12.5px;margin-top:10px">Roll back puts the original files back. Your translations stay in the project.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- providers -->
+    <section class="view" data-view="providers">
+      <header class="top"><div class="tools"></div><h1>Providers</h1><span class="sub">The model servers and agents that translate</span><span class="sp"></span><button class="btn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add provider</button></header>
+      <div class="content provgrid">
+        <div class="plist">
+          <button class="pv on"><span class="ic"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4"/></svg></span><div><b>gemma4-mero</b><span>llama.cpp, 8 at once</span></div><span class="dot ok" style="margin-left:auto"></span></button>
+          <button class="pv"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><div><b>LM Studio</b><span>Offline</span></div><span class="dot off" style="margin-left:auto"></span></button>
+          <button class="pv"><span class="ic"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg></span><div><b>GLM</b><span>Offline</span></div><span class="dot off" style="margin-left:auto"></span></button>
+          <button class="pv"><span class="ic"><svg viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></svg></span><div><b>Gemini Hydrogen</b><span>Agent, agy</span></div><span class="dot ok" style="margin-left:auto"></span></button>
+          <div class="faint" style="font-size:12px;padding:10px 10px 0">Translating with gemma4-mero. Change it from the bar on any game page.</div>
+        </div>
+        <div>
+        <div class="dhead"><h2 style="margin:0">gemma4-mero</h2><span class="chip jade"><span class="dot ok"></span>Online</span><span class="faint" style="font-size:12.5px">G4-MeroMero-v2-31B, 8 slots</span><span style="flex:1"></span><button class="btn sm">Test connection</button><button class="btn sm primary">Save</button></div>
+        <div class="tabs"><button class="on">Setup</button><button>Speed test</button><button>Fallbacks</button></div>
+        <div class="pform">
+          <div class="field"><label>Name</label><div class="in"><input value="gemma4-mero"></div></div>
+          <div class="field"><label>Runs on</label><div class="in">llama.cpp / vLLM<svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div><div class="help">Decides how thinking is switched on and off.</div></div>
+          <div class="field full"><label>Address</label><div class="in"><input value="http://127.0.0.1:8000/v1"></div></div>
+          <div class="field"><label>Model</label><div class="in">gemma<svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div><div class="help">1 model on this server.</div></div>
+          <div class="field"><label>API key</label><div class="in"><input placeholder="Not needed for a local server"></div></div>
+          <div class="field full"><label>Thinking</label>
+            <div class="choices">
+              <button class="choice"><b>Off</b><span>Fastest. The usual choice.</span></button>
+              <button class="choice on"><b>Retries only</b><span>Thinks when a line failed its check. Saved 8 of 10 in a test.</span></button>
+              <button class="choice"><b>Every line</b><span>Many times slower. Batches of 5.</span></button>
+            </div></div>
+        </div>
+        <div class="panel" style="margin-top:20px">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px"><h2 style="margin:0">Speed test</h2><span class="faint" style="font-size:12.5px">for gemma4-mero only, run Dec 19</span><span style="flex:1"></span><button class="btn sm">Run again</button></div>
+          <div class="speed">
+            <div class="col"><span class="v">0.9</span><div class="b" style="height:14%"></div><small>1 at once</small></div>
+            <div class="col"><span class="v">1.7</span><div class="b" style="height:27%"></div><small>2</small></div>
+            <div class="col"><span class="v">3.1</span><div class="b" style="height:50%"></div><small>4</small></div>
+            <div class="col"><span class="v">4.4</span><div class="b" style="height:71%"></div><small>6</small></div>
+            <div class="col best"><span class="v">5.9</span><div class="b" style="height:95%"></div><small>8, picked</small></div>
+            <div class="col dead"><span class="v">slow</span><div class="b" style="height:40%"></div><small>12</small></div>
+          </div>
+          <div class="faint" style="font-size:12.5px;margin-top:10px">Lines per second at each setting. 8 at once is the fastest this server handled without slowing down.</div>
+        </div>
+      </div>
+      </div>
+    
+    </section>
+
+
+    <!-- unity game: overview -->
+    <section class="view" data-view="u-overview">
+      <header class="top"><div class="tools"></div><h1>Overview</h1><span class="sub">Unity 6, Mono x64</span><span class="sp"></span>
+        <button class="btn go"><svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></svg>Play</button></header>
+      <div class="content">
+        <div class="livehead"><span class="pulse"></span><div><b>Translating live while you play</b><div class="faint" style="font-size:12.5px">The game sends each new line to the live server, which answers from its cache or asks gemma4-mero.</div></div><span style="flex:1"></span>
+          <div class="kpi"><b>1,204</b><span>lines seen</span></div><div class="kpi"><b>38%</b><span>from cache</span></div><div class="kpi"><b>1.1 s</b><span>new line</span></div></div>
+        <div class="two" style="grid-template-columns:1fr 1fr">
+          <div class="panel">
+            <div class="ph"><h2>In the game</h2><span class="chip jade">Installed</span></div>
+            <div class="check"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><div>XUnity AutoTranslator, BepInEx 5<div class="faint" style="font-size:12px">Sends on-screen text to this app on port 4404</div></div></div>
+            <div class="check"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><div>Chinese font fallback<div class="faint" style="font-size:12px">Fills the characters the game's own font is missing, like 你 and 醬</div></div></div>
+            <div class="field" style="margin-top:12px"><label>Translate into</label><div class="in">Traditional Chinese<svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div></div>
+            <div style="display:flex;gap:8px;margin-top:14px"><button class="btn sm">Reinstall</button><button class="btn sm ghost">Uninstall</button></div>
+          </div>
+          <div class="panel">
+            <div class="ph"><h2>On screen now</h2><span style="flex:1"></span><button class="btn sm ghost" data-sub-go="u-lines">All lines seen</button></div>
+            <div class="lv"><span class="t">08:12:41</span><span lang="ja">今日もいい天気だね</span><span lang="zh-Hant">今天天氣也很好呢</span><span class="hit c">cache</span></div>
+            <div class="lv"><span class="t">08:12:39</span><span lang="ja">耳元でささやいてあげる…</span><span lang="zh-Hant">我在你耳邊悄悄說…</span><span class="hit">1.2 s</span></div>
+            <div class="lv"><span class="t">08:12:33</span><span>Settings</span><span lang="zh-Hant">設定</span><span class="hit c">cache</span></div>
+            <div class="lv"><span class="t">08:12:30</span><span lang="ja">おやすみなさい、先輩</span><span lang="zh-Hant">晚安，學長</span><span class="hit">0.9 s</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- unity game: lines seen (the live cache, reviewable) -->
+    <section class="view fill" data-view="u-lines">
+      <header class="top"><div class="tools"></div><h1>Lines seen</h1><span class="sub">1,204 lines translated live</span><span class="sp"></span></header>
+      <div class="content" style="display:flex;flex-direction:column">
+        <div class="rv">
+          <div class="rv-list">
+            <div class="filters"><span class="chip sel">All</span><span class="chip amber">Kept 3</span><span class="chip">Edited 5</span><span class="chip">Off-list 14</span>
+              <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input placeholder="Search lines"></div></div>
+            <div class="replace"><svg viewBox="0 0 24 24" style="color:var(--faint)"><path d="M4 7h11M4 7l3-3M4 7l3 3M20 17H9M20 17l-3-3M20 17l-3 3"/></svg>
+              <div class="in"><input value="學長" lang="zh-Hant"></div><span class="faint">to</span><div class="in"><input value="前輩" lang="zh-Hant"></div><span class="hits">14 lines</span><span style="flex:1"></span><button class="btn sm primary">Replace all</button></div>
+            <div class="rows">
+              <div class="r sel"><span class="no">08:12</span><div><span class="src" lang="ja">おやすみなさい、先輩</span></div><div class="tr" lang="zh-Hant">晚安，<span class="hl">學長</span></div><span class="chip">ok</span></div>
+              <div class="r"><span class="no">08:12</span><div><span class="src" lang="ja">耳元でささやいてあげる…</span></div><div class="tr" lang="zh-Hant">我在你耳邊悄悄說…</div><span class="chip">ok</span></div>
+              <div class="r"><span class="no">08:11</span><div><span class="src" lang="ja">先輩、こっち向いて</span></div><div class="tr" lang="zh-Hant"><span class="hl">學長</span>，看這邊</div><span class="chip">ok</span></div>
+              <div class="r keptr"><span class="no">08:10</span><div><span class="src" lang="ja">ふぁ…眠い</span></div><div class="tr" lang="ja">ふぁ…眠い</div><span class="chip amber">Japanese left: ふぁ</span></div>
+              <div class="r"><span class="no">08:09</span><div><span class="src">Settings</span></div><div class="tr" lang="zh-Hant">設定</div><span class="chip">ok</span></div>
+            </div>
+          </div>
+          <div class="drawer">
+            <div class="hd"><b>Seen 08:12</b><span class="chip">ok</span></div>
+            <div class="sec"><label>Japanese</label><div class="box" lang="ja">おやすみなさい、先輩</div></div>
+            <div class="sec"><label>Translation, shown in the game</label><div class="box edit" contenteditable="true" lang="zh-Hant">晚安，學長</div></div>
+            <div class="faint" style="font-size:12.5px;padding:0 18px">An edit shows the next time this line appears in the game.</div>
+            <div class="foot"><button class="btn primary">Save</button><button class="btn">Translate again</button></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MTool export -->
+    <section class="view" data-view="mtool">
+      <header class="top"><div class="tools"></div><h1>MTool export</h1><span class="sub">Translate MTool's text file without opening the game</span><span class="sp"></span></header>
+      <div class="content">
+        <div class="drop"><svg viewBox="0 0 24 24" style="width:28px;height:28px"><path d="M14 3v5h5M5 3h9l5 5v13H5z"/></svg><div><b>Drop ManualTransFile.json here</b><div class="faint" style="font-size:12.5px">or choose it. The translated copy is saved next to it.</div></div><span style="flex:1"></span><button class="btn">Choose file</button></div>
+        <div class="panel" style="margin-top:16px">
+          <div class="ph"><h2>Last run</h2><span class="chip jade">Done</span><span style="flex:1"></span><button class="btn sm">Open output folder</button><button class="btn sm primary">Translate</button></div>
+          <div class="muted" style="font-size:13px">ネコノコノマチ export, 9,412 entries. 6,031 translated, 3,375 skipped as code or file names, 6 kept in Japanese.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- live -->
+    <section class="view" data-view="live">
+      <header class="top"><div class="tools"></div><h1>Live server</h1><span class="sub">for Unity games with XUnity</span><span class="sp"></span>
+        <label class="tog"><input type="checkbox" checked><span></span>Start with the app</label><button class="btn danger">Stop server</button></header>
+      <div class="content">
+        <div class="livehead"><span class="pulse"></span><div><b>Running on port 4404, started with the app</b><div class="faint" style="font-size:12.5px">gemma4-mero, never thinks here. 1,204 lines in the cache.</div></div><span style="flex:1"></span>
+          <div style="text-align:right"><div class="big" style="font-size:24px">38%</div><div class="faint" style="font-size:12px">answered from cache</div></div></div>
+        <h2>Recently on screen</h2>
+        <div class="panel" style="padding:4px 6px">
+          <div class="lv"><span class="t">08:12:41</span><span lang="ja">今日もいい天気だね</span><span lang="zh-Hant">今天天氣也很好呢</span><span class="hit c">cache</span></div>
+          <div class="lv"><span class="t">08:12:39</span><span lang="ja">耳元でささやいてあげる…</span><span lang="zh-Hant">我在你耳邊悄悄說…</span><span class="hit">1.2 s</span></div>
+          <div class="lv"><span class="t">08:12:33</span><span>Settings</span><span lang="zh-Hant">設定</span><span class="hit c">cache</span></div>
+          <div class="lv"><span class="t">08:12:30</span><span lang="ja">おやすみなさい、先輩</span><span lang="zh-Hant">晚安，學長</span><span class="hit">0.9 s</span></div>
+        </div>
+        <div class="two" style="margin-top:16px">
+          <div class="panel"><h2>Install into a Unity game</h2><div class="muted" style="font-size:13px">Drop the game folder here. The app picks the right plugin kit and points it at this server.</div><div style="margin-top:12px;display:flex;gap:8px"><button class="btn primary">Choose game folder</button><button class="btn ghost">Uninstall</button></div></div>
+          <div class="panel"><h2>MTool export</h2><div class="muted" style="font-size:13px">Translate a ManualTransFile.json from MTool without opening the game.</div><div style="margin-top:12px"><button class="btn">Choose export file</button></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- settings -->
+    <section class="view" data-view="settings">
+      <header class="top"><div class="tools"></div><h1>Translation</h1><span class="sp"></span><button class="btn primary">Save</button></header>
+      <div class="content">
+        <div class="pform" style="max-width:640px">
+          <div class="field"><label>Translate into</label><div class="in">Traditional Chinese<svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div></div>
+          <div class="field"><label>Lines per batch</label><div class="in"><input value="40"></div></div>
+          <div class="field"><label>Lines before, as context</label><div class="in"><input value="4"></div><div class="help">Helps the model with who is talking.</div></div>
+          <div class="field"><label>Log detail</label><div class="seg"><button>Full</button><button class="on">Normal</button><button>Less</button></div><div class="help">Full also lists every line as it is translated.</div></div>
+          <div class="field"><label>Live server</label><label class="tog"><input type="checkbox" checked><span></span>Start with the app</label><div class="help">Unity games translate as soon as you press Play.</div></div>
+          <div class="field"><label>Default provider</label><div class="in"><span class="dot ok"></span>gemma4-mero<svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+  <button class="hb" id="hb" title="Helper" aria-label="Open the helper"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/></svg></button>
+  <section class="hp" id="hp" aria-label="Helper" hidden>
+    <div class="hp-h"><button class="on" data-tab="chat">Chat</button><button data-tab="words">Words<span class="n" id="wn"></span></button><span style="flex:1"></span><button id="hx" title="Close" aria-label="Close">✕</button></div>
+    <div class="hp-b" id="hb-body"></div>
+    <div class="hp-f" id="hf"><div class="c"><span id="hc"></span><button id="hclear">Clear chat</button></div><div class="i"><input id="hi" placeholder="Type a message"><button class="btn primary" id="hs">Send</button></div></div>
+  </section>
+</div>
+
+
+<template id="bar-tools">
+  <div class="picker-wrap">
+    <button class="picker" aria-haspopup="listbox"><span class="gi" style="background:linear-gradient(140deg,#e46f9f,#8a4fd1)" lang="ja">カ</span><span lang="ja">聖剣の村</span><span class="pct">98%</span><svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+    <div class="pop" hidden>
+      <div class="pop-h">Switch game</div>
+      <button class="pg on" data-pick="rpg"><span class="gi" style="background:linear-gradient(140deg,#e46f9f,#8a4fd1)" lang="ja">カ</span><div><b lang="ja">聖剣の村</b><span>RPG Maker MZ, patched</span></div><div class="mini"><i style="width:98%;background:var(--jade)"></i></div></button>
+      <button class="pg" data-pick="rpg"><span class="gi" style="background:linear-gradient(140deg,#f0a35c,#d4566a)" lang="ja">ネ</span><div><b lang="ja">ネコノコノマチ</b><span>RPG Maker MV</span></div><div class="mini"><i style="width:41%;background:var(--peony)"></i></div></button>
+      <button class="pg" data-pick="rpg"><span class="gi" style="background:linear-gradient(140deg,#4fb6c9,#3d63c9)" lang="ja">妹</span><div><b lang="ja">妹のいる生活</b><span>Wolf RPG 3.14, not extracted</span></div><div class="mini"></div></button>
+      <button class="pg" data-pick="unity"><span class="gi" style="background:linear-gradient(140deg,#5bc28f,#2f7f86)">K</span><div><b>kokageASMR</b><span>Unity, translated live</span></div><div class="mini"><i style="width:100%;background:var(--sky)"></i></div></button>
+      <button class="pg add"><span class="gi">+</span><div><b>Add a game folder</b><span>or drop one anywhere</span></div></button>
+    </div>
+  </div>
+  <button class="pill" data-view="providers" title="Provider used for translating"><span class="dot ok"></span>gemma4-mero<svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+</template>
+<script>
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const tpl = $('#bar-tools');
+$$('.view[data-view^="g-"] .top .tools, .view[data-view^="u-"] .top .tools').forEach(t => t.appendChild(tpl.content.cloneNode(true)));
+function show(v, btn) {
+  $$('.view').forEach(x => x.classList.toggle('on', x.dataset.view === v));
+  $$('.sb .nav').forEach(n => n.classList.toggle('on', btn ? n === btn : n.dataset.view === v));
+  $$('.pop').forEach(p => p.hidden = true);
+}
+document.addEventListener('click', e => {
+  const pick = e.target.closest('.picker');
+  if (pick) { const pop = pick.nextElementSibling; const was = pop.hidden; $$('.pop').forEach(p => p.hidden = true); pop.hidden = !was; return; }
+  const pk = e.target.closest('[data-pick]');
+  if (pk) {
+    const k = pk.dataset.pick;
+    if (k) {
+      $$('.ggroup').forEach(g => g.hidden = g.dataset.kind !== k);
+      const gi = pk.querySelector('.gi').outerHTML, name = pk.querySelector('b').outerHTML.replace(/<\/?b/g, m => m.replace('b', 'span'));
+      const pct = { rpg: pk.querySelector('.mini i') ? Math.round(parseFloat(pk.querySelector('.mini i').style.width)) + '%' : '0%', unity: 'live' }[k];
+      $$('.picker').forEach(p => p.innerHTML = gi + name + '<span class="pct">' + pct + '</span><svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>');
+      $$('.pg[data-pick]').forEach(x => x.classList.toggle('on', x.querySelector('b').textContent === pk.querySelector('b').textContent));
+      show(k === 'unity' ? 'u-overview' : 'g-overview');
+    }
+    return;
+  }
+  const nav = e.target.closest('[data-view]');
+  if (nav && !nav.classList.contains('view')) { show(nav.dataset.view, nav.closest('.sb') ? nav : null); return; }
+  const go = e.target.closest('[data-go]');
+  if (go) { show({ game: 'g-overview', live: 'live', providers: 'providers', library: 'library', settings: 'settings' }[go.dataset.go]); return; }
+  const sg = e.target.closest('[data-sub-go]');
+  if (sg) { show(sg.dataset.subGo); return; }
+  if (!e.target.closest('.pop')) $$('.pop').forEach(p => p.hidden = true);
+});
+$$('.seg').forEach(s => s.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; $$('button', s).forEach(x => x.classList.toggle('on', x === b)); }));
+$$('.choices').forEach(s => s.addEventListener('click', e => { const b = e.target.closest('.choice'); if (!b) return; $$('.choice', s).forEach(x => x.classList.toggle('on', x === b)); }));
+$$('.filters .chip').forEach(c => c.addEventListener('click', () => $$('.filters .chip').forEach(x => x.classList.toggle('sel', x === c))));
+$$('.r').forEach(r => r.addEventListener('click', () => $$('.r').forEach(x => x.classList.toggle('sel', x === r))));
+const LOGS = {
+  full: `<span class="g">batch 28/82</span> started, 40 lines
+<span class="s">#2061</span> <span class="l">夜の公園でオナニーするA</span>  <span class="s">></span>  <span class="l">在夜晚的公園裡自慰A</span>
+<span class="s">#2062</span> <span class="l">囲う会メンバーB</span>  <span class="s">></span>  <span class="l">包養會成員B</span>
+<span class="s">#2063</span> <span class="l">中庭にいる黒崎くんに話しかけてみよう</span>  <span class="s">></span>  <span class="l">試著和在中庭的黑崎君說話吧</span>
+<span class="w">#2064 kept</span> 『ねぇ？ 半分払うから…』 Japanese left: ー, thinking retry: still ー
+<span class="g">batch 28/82</span> ok 39, kept 1, 29.8 s`,
+  normal: `<span class="g">batch 27/82</span> ok 40, kept 0, 31.2 s
+<span class="w">retry</span> 『ねぇ？ 半分払うから…』 Japanese left: ー, thinking retry: still ー
+<span class="g">batch 28/82</span> ok 39, kept 1, 29.8 s`,
+  less: `<span class="g">212 of 652 done</span>, 3 kept so far
+<span class="w">1 line kept</span> in batch 28: Japanese left`
+};
+function setLog(lv) { $$('[data-log]').forEach(c => c.innerHTML = LOGS[lv].replace(/\n/g, '<br>')); $$('.logseg button').forEach(b => b.classList.toggle('on', b.dataset.lv === lv)); }
+$$('.logseg').forEach(s => s.addEventListener('click', e => { const b = e.target.closest('button'); if (b) setLog(b.dataset.lv); }));
+setLog('normal');
+$$('.viewseg').forEach(sg => sg.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  $$('button', sg).forEach(x => x.classList.toggle('on', x === b));
+  const g = $('.grid'); g.classList.remove('compact', 'list'); if (b.dataset.lay) g.classList.add(b.dataset.lay);
+}));
+// ---------- helper bubble: scripted replies, no model ----------
+const G = {
+  rpg: { ask: '聖剣 should be 聖劍', line: 'Line 212 is open', words: [['アリス','愛麗絲','person'],['ガルド','加爾德','person'],['やくそう','藥草','item'],['北の神殿','北方神殿','place']] },
+  unity: { ask: '先輩 should be 前輩', line: 'Line "おやすみなさい、先輩" is open', words: [['ささやき屋','耳語屋','place']] } };
+let H = 'rpg', tab = 'chat', chat = [];
+const body = $('#hb-body'), wait = ms => new Promise(r => setTimeout(r, ms));
+const J = t => `<span lang="ja">${t}</span>`, Z = t => `<span lang="zh-Hant">${t}</span>`;
+function add(html) { const d = document.createElement('div'); d.innerHTML = html; const n = d.firstElementChild; chat.push(n); if (tab === 'chat') { body.appendChild(n); body.scrollTop = 1e6; } return n; }
+function drawPanel() {
+  $('#wn').textContent = G[H].words.length; $('#hc').textContent = G[H].line; $('#hf').hidden = tab !== 'chat';
+  $$('.hp-h [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  body.innerHTML = '';
+  if (tab === 'chat') { chat.forEach(n => body.appendChild(n)); body.scrollTop = 1e6; return; }
+  body.innerHTML = '<button class="btn" data-h="find">Find names and items</button><div class="wl">' +
+    G[H].words.map((w, i) => `<input value="${w[0]}" lang="ja" aria-label="Japanese"><input value="${w[1]}" lang="zh-Hant" aria-label="Translation"><span class="k">${w[2]}</span><button data-del="${i}" title="Remove">✕</button>`).join('') +
+    '</div><button class="btn sm ghost" style="align-self:flex-start" data-h="addrow">Add a word</button>';
+}
+function reset(k) { H = k; tab = 'chat'; chat = []; add(`<div class="ai dim">Tell me a word that is translated wrong, or ask about a line. I only change things when you click.</div>`); $('#hi').value = G[k].ask; drawPanel(); }
+async function say(t) {
+  if (!t.trim()) return; $('#hi').value = ''; add(`<div class="me"></div>`).textContent = t;
+  const th = add('<div class="ai dim">Looking through the lines…</div>'); await wait(700); th.remove(); chat.splice(chat.indexOf(th), 1);
+  if (/聖剣/.test(t)) {
+    add(`<div class="ai">${J('聖剣')} is translated four ways: ${Z('神聖之劍')} 7, ${Z('聖劍')} 4, ${Z('聖之劍')} 2, ${Z('聖刀')} 1 (yours).</div>`);
+    add(`<div class="pc"><div><span class="w">${J('聖剣')}<i>=</i>${Z('聖劍')}</span><span class="k">item</span></div><div class="muted">14 lines have this word, 9 to fix.</div>
+      <details><summary>Show the 9 lines</summary><div>${['212 那把神聖之劍沉睡在北方神殿','214 獲得了神聖之劍！','217 被聖之劍選中之人啊'].map(x => `<label><input type="checkbox" checked>${Z(x)}</label>`).join('')}<span class="faint">and 6 more</span></div></details>
+      <label><input type="checkbox">Include 1 line I edited</label><div class="bt"><button class="btn sm primary" data-h="fix">Add and fix 9</button><button class="btn sm" data-h="only">Add only</button><button class="btn sm ghost" data-h="no">Cancel</button></div></div>`);
+  } else if (/先輩/.test(t)) {
+    add(`<div class="pc"><div><span class="w">${J('先輩')}<i>=</i>${Z('前輩')}</span><span class="k">person</span></div><div class="muted">14 lines to fix. The game is running: 11 can be swapped now, 3 need the model and wait until you close it.</div>
+      <div class="bt"><button class="btn sm primary" data-h="ufix">Add and swap 11</button><button class="btn sm" data-h="only">Add only</button><button class="btn sm ghost" data-h="no">Cancel</button></div></div>`);
+  } else if (/names and items/i.test(t)) {
+    add(`<div class="pc"><b>Words that come up often</b>${[['勇者','勇者','person',88],['魔王','魔王','person',61],['ポーション','藥水','item',34],['炎の杖','炎之杖','weapon',12]].map(w => `<label><input type="checkbox" checked data-sw="${w[0]}|${w[1]}|${w[2]}">${J(w[0])} = ${Z(w[1])}<span class="k">${w[2]}, ${w[3]} lines</span></label>`).join('')}<div class="bt"><button class="btn sm primary" data-h="addsel">Add ticked words</button><button class="btn sm ghost" data-h="no">Cancel</button></div></div>`);
+  } else add('<div class="ai">This mockup only has scripted answers. Try the example message.</div>');
+}
+function finish(card, html) { card.classList.add('done'); card.innerHTML = html; body.scrollTop = 1e6; }
+$('#hp').addEventListener('click', async e => {
+  const del = e.target.closest('[data-del]'); if (del) { G[H].words.splice(+del.dataset.del, 1); drawPanel(); return; }
+  const t = e.target.closest('[data-tab]'); if (t) { tab = t.dataset.tab; drawPanel(); return; }
+  const b = e.target.closest('[data-h]'); if (!b) return; const card = b.closest('.pc'), a = b.dataset.h;
+  if (a === 'find') { tab = 'chat'; drawPanel(); say('Find names and items'); }
+  if (a === 'addrow') { G[H].words.push(['', '', 'other']); drawPanel(); }
+  if (a === 'no') finish(card, '<span class="faint">Cancelled. Nothing changed.</span>');
+  const word = H === 'rpg' ? ['聖剣','聖劍','item'] : ['先輩','前輩','person'];
+  const put = () => { G[H].words.push(word); $('#wn').textContent = G[H].words.length; };
+  if (a === 'only') { put(); finish(card, 'Added to the list. Old lines are unchanged.'); }
+  if (a === 'addsel') { const w = $$('[data-sw]:checked', card).map(x => x.dataset.sw.split('|')); G[H].words.push(...w); $('#wn').textContent = G[H].words.length; finish(card, `Added ${w.length} words to the list.`); }
+  if (a === 'ufix') { put(); finish(card, 'Swapped 11 lines. 3 are waiting for the game to close. New lines already use the word.<div class="bt"><button class="btn sm" data-h="undo">Undo</button></div>'); }
+  if (a === 'fix') {
+    put(); card.innerHTML = '<div>Fixing <span data-c>0</span> of 9</div><div class="pbar"><i></i></div><div class="bt"><button class="btn sm">Stop</button></div>';
+    for (let i = 1; i <= 9; i++) { await wait(200); $('[data-c]', card).textContent = i; $('.pbar i', card).style.width = i / 9 * 100 + '%'; }
+    paint(true); finish(card, 'Fixed 8 of 9 lines. Line 1840 kept its old translation: the new answer failed the check.<div class="bt"><button class="btn sm" data-h="undo">Undo</button></div>');
+  }
+  if (a === 'undo') { if (H === 'rpg') paint(false); finish(card, 'Undone. The lines are back as they were. The word stays on the list.'); }
+});
+function paint(fixed) {
+  $$('.r[data-off]').forEach(r => { const w = $('[data-w]', r); w.dataset.old ||= w.textContent; w.textContent = fixed ? '聖劍' : w.dataset.old; const c = r.lastElementChild; c.textContent = fixed ? 'ok' : 'off-list'; c.classList.toggle('peony', !fixed); });
+  $('[data-drawer]').textContent = fixed ? '那把聖劍沉睡在北方神殿' : '那把神聖之劍沉睡在北方神殿';
+  const o = $('[data-offchip]'); o.textContent = fixed ? 'ok' : 'off-list'; o.classList.toggle('peony', !fixed); $('[data-offcount]').textContent = fixed ? 'Off-list 1' : 'Off-list 9';
+}
+// the bubble turns into the panel and back; closing only hides it, the chat stays
+const toggle = on => { $('#hp').hidden = !on; $('#hb').hidden = on; if (on) { body.scrollTop = 1e6; $('#hi').focus(); } else $('#hb').focus(); };
+$('#hb').onclick = () => toggle(true); $('#hx').onclick = () => toggle(false);
+document.addEventListener('mousedown', e => { if (!$('#hp').hidden && !e.composedPath().includes($('#hp'))) { $('#hp').hidden = true; $('#hb').hidden = false; } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing && !$('#hp').hidden) toggle(false); });
+$('#hclear').onclick = () => { const v = $('#hi').value; reset(H); $('#hi').value = v; };
+$('#hs').onclick = () => say($('#hi').value);
+$('#hi').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) say($('#hi').value); });
+const place = () => { const v = $('.view.on').dataset.view; $('#app').classList.toggle('low', v === 'g-review' || v === 'u-lines'); };
+new MutationObserver(place).observe($('.main'), { subtree: true, attributes: true, attributeFilter: ['class'] });
+document.addEventListener('click', e => { const p = e.target.closest('[data-pick]'); if (p) reset(p.dataset.pick === 'unity' ? 'unity' : 'rpg'); });
+show('g-review'); place(); reset('rpg');
+</script>
+</body>
+</html>

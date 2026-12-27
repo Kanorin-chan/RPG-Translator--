@@ -28,6 +28,7 @@ Modes
                  pure control-code lines) — English words ARE translated.
 """
 
+import functools
 import json
 import os
 import re
@@ -428,6 +429,49 @@ def glossary_block(glossary):
     return "\n".join(lines) + "\n\n"
 
 
+_KATAKANA_WORD = re.compile("[ァ-ヺー]+")
+_LATIN = re.compile("[A-Za-z0-9]")
+
+
+def _word_pattern(word):
+    """Katakana and Latin words match whole runs only (アイ is not in アイテム)."""
+    if _KATAKANA_WORD.fullmatch(word):
+        return "(?<![ァ-ヺー])%s(?!ー*[ァ-ヺ])" % re.escape(word)   # アリスーー still is アリス
+    return "%s%s%s" % ("(?<![A-Za-z0-9])" if _LATIN.match(word[0]) else "", re.escape(word),
+                       "(?![A-Za-z0-9])" if _LATIN.match(word[-1]) else "")
+
+
+@functools.lru_cache(maxsize=32)
+def _words_re(words):
+    # longest first: 聖剣 is found before (and hides) 聖
+    return re.compile("|".join(_word_pattern(w) for w in sorted(words, key=len, reverse=True)))
+
+
+def match_words(words, text):
+    """The `words` that occur in `text` (outside its codes), each once, in order."""
+    words = tuple(w for w in words if w)
+    if not words or not text:
+        return []
+    return list(dict.fromkeys(_words_re(words).findall(CODE_RE.sub("\0", text))))
+
+
+def relevant_words(glossary, texts):
+    """The glossary entries whose word occurs in one of `texts`."""
+    if not glossary:
+        return {}
+    found = {w for t in texts for w in match_words(glossary, t)}
+    return {k: v for k, v in glossary.items() if k in found}
+
+
+def merge_words(base, words):
+    """`base` plus the game's own `words`, which win: a longer base entry that has an own word in it
+    but not its translation (アリス・リデル) would hide that word, so it is left out."""
+    if not words:
+        return dict(base)
+    return {**{k: v for k, v in base.items()
+               if all(words[w] in v for w in match_words(words, k))}, **words}
+
+
 # --------------------------------------------------------------------------- #
 # context (surrounding-dialogue) support
 # --------------------------------------------------------------------------- #
@@ -543,7 +587,7 @@ def _segment_word(mode):
 
 
 def build_batch_user_msg(sources, glossary, mode=DEFAULT_MODE, context=None):
-    parts = [glossary_block(glossary)]
+    parts = [glossary_block(relevant_words(glossary, sources))]
     ctx = context_block(context, header="PREVIOUS CONTEXT")
     if ctx:
         parts.append(ctx)  # reference-only; NOT a ⟦N⟧ segment (count unaffected)
@@ -572,7 +616,7 @@ def build_solo_user_msg(source, glossary, mode=DEFAULT_MODE, context=None):
             "result, preserving all formatting codes and line breaks:\n\n"
         )
     ctx = context_block(context, header="PREVIOUS DIALOGUE")
-    return glossary_block(glossary) + ctx + instr + source
+    return glossary_block(relevant_words(glossary, [source])) + ctx + instr + source
 
 
 # --------------------------------------------------------------------------- #

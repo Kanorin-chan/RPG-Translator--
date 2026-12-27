@@ -83,5 +83,15 @@ class TestBuildCfgs(unittest.TestCase):
             self.assertEqual(project_ops.build_cfgs(s, items, items[0]), ["a", "c"])
 
 
+
+class TestProviderProblem(unittest.TestCase):
+    def test_agent_profile_without_url_is_no_problem(self):
+        from rpgt import providers
+        p = providers.new_provider(id="c", kind="agent", style="claude-code")
+        self.assertIsNone(project_ops.provider_problem(p))
+        self.assertIsNotNone(project_ops.provider_problem(providers.new_provider(id="l")))
+        providers.make_cfg({}, p)
+
+
 if __name__ == "__main__":
     unittest.main()

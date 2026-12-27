@@ -4,7 +4,7 @@ roll back). Every job runs on the JobRunner, logs to <game>/_rpgt/run.log and sa
 import os
 import time
 
-from rpgt import core, patcher, project_ops, providers, runner
+from rpgt import core, patcher, project_ops, runner, terms
 from rpgt.runlog import RunLog
 from rpgt.ui_logic import done_text, kept_text, summary_counts
 from rpgt.web.api_base import (BUSY, PROGRESS_STEPS, UNITY_RUNNING, ApiBase, ApiError,  # noqa: F401
@@ -107,6 +107,7 @@ class ProjectApi(ApiBase):
             raise ApiError("Extract the game first")
         prov, cfgs, conc = self._run_setup()
         s = self._settings
+        words = terms.words(game["root"], terms.lang_code(s["target_language"]))
 
         def work(job):
             t = {"t0": time.time(), "step": 0}
@@ -138,10 +139,13 @@ class ProjectApi(ApiBase):
                     proj, cfgs, core.load_glossary(), project_path=path, concurrency=conc,
                     batch_size=s["batch_size"], context_k=s["context_window"],
                     on_progress=on_progress, on_line=lambda l: self._line(job, l),
-                    stop_flag=job.stop_flag, on_name=on_name)
+                    stop_flag=job.stop_flag, on_name=on_name, words=words)
             finally:
                 self._finish()
             self._summary(job, "translate", res, proj)
+            off = self._words_off_total()
+            if off:
+                job.log("%d line(s) do not follow the word list (Review, Off-list)" % off, "less")
             return res
         return self._start("translate", work, "Translate")
 
@@ -155,6 +159,7 @@ class ProjectApi(ApiBase):
             raise ApiError("No lines selected")
         prov, cfgs, _conc = self._run_setup()
         ctx = self._settings["context_window"]
+        words = terms.words(game["root"], terms.lang_code(self._settings["target_language"]))
 
         def work(job):
             t0, seen, counts = time.time(), [0], {}
@@ -170,7 +175,7 @@ class ProjectApi(ApiBase):
             try:
                 res = runner.retranslate_lines(
                     proj, ids, cfgs, core.load_glossary(), context_k=ctx, project_path=path,
-                    on_line=on_line, stop_flag=job.stop_flag)
+                    on_line=on_line, stop_flag=job.stop_flag, words=words)
             finally:
                 self._finish()
             self._summary(job, "retranslate", res, proj)
