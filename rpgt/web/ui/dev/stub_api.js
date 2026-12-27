@@ -31,11 +31,11 @@ const game = (name, engine, extra = {}) => ({
   exe: 'Game.exe', missing: false, icon: null, ...extra,
 });
 const GAMES = [
-  game('カノジョ体験', 'rpgmmv', { root: 'D:\\Games\\カノジョ体験_ver1.00', lines: 13156, done: 12921, patched: true, opened: '2026-12-21 08:07' }),
+  game('星降る丘の冒険', 'rpgmmv', { root: 'D:\\Games\\星降る丘の冒険_ver1.00', lines: 13156, done: 12921, patched: true, opened: '2026-12-21 08:07' }),
   game('ネコノコノマチ', 'rpgmmv', { lines: 9412, done: 3859, opened: '2026-12-20 23:40' }),
-  game('妹のいる生活', 'wolf', { opened: '2026-12-20 21:02' }),
-  game('kokageASMR', 'unity', { exe: 'kokageASMR.exe', opened: '2026-12-19 18:30' }),
-  game('魔法少女ミルキー', 'rpgmruby', { opened: '2026-12-18 12:00' }),
+  game('竜の眠る谷', 'wolf', { opened: '2026-12-20 21:02' }),
+  game('Komorebi', 'unity', { exe: 'Komorebi.exe', opened: '2026-12-19 18:30' }),
+  game('時計塔の魔女', 'rpgmruby', { opened: '2026-12-18 12:00' }),
   game('雪国の湯けむり旅館', 'rpgmmv', { lines: 8210, done: 8210, patched: true, opened: '2026-12-15 20:11' }),
   game('なつやすみ日記', 'wolf', { lines: 6020, done: 722, opened: '2026-12-12 09:45' }),
   game('Nekomimi', 'unity', { exe: 'Nekomimi.exe', missing: true, opened: '2026-12-06 22:15' }),
@@ -85,28 +85,28 @@ const line = (n, speaker, source, translation, status, why = '', extra = {}) => 
   ...extra,
 });
 const LINES = [
-  line(2045, 'リコ', 'リコ、相変わらず距離が近いな……', '莉子還是一樣距離好近啊……', 'ok'),
-  line(2046, '葉月', '『ねぇ？ 半分払うから全身の葉月ぱんつ見せてー』', '『ねぇ？ 半分払うから全身の葉月ぱんつ見せてー』', 'kept', 'Japanese left: ー',
-    { rejected: '『吶？我付一半的錢，所以讓我看葉月全身的內褲嘛ー』' }),
-  line(2047, 'リコ', 'おしっこ～漏れちゃう……', '尿尿～要漏出來了……', 'ok'),
-  line(2048, '', '上手く駅員を避けられない場合は、ホームにいる老人に10万円を払って…', '上手く駅員を避けられない場合は、ホームにいる老人に10万円を払って…', 'kept', 'Looks like a refusal'),
-  line(2049, 'リコ', 'お風呂…💗', '洗澡…💗', 'ok'),
-  line(2050, 'タクヤ', 'リコじゃん…俺、どうするの？', '是莉子嘛…我該怎麼辦？', 'edited', '', { by: 'hand' }),
-  line(2051, '', '2階のさっきの部屋で制服に着替えるか', '去二樓剛才那間房間換上制服吧', 'ok'),
-  line(2052, 'リコ', '家に帰って寝るか', '回家睡覺吧', 'ok'),
+  line(2045, 'アリス', 'アリス、相変わらず歩くのが速いな……', '愛麗絲還是一樣走得好快啊……', 'ok'),
+  line(2046, 'マリナ', '『ねぇ？ 半分払うから聖剣を見せてー』', '『ねぇ？ 半分払うから聖剣を見せてー』', 'kept', 'Japanese left: ー',
+    { rejected: '『吶？我付一半的錢，讓我看看聖劍嘛ー』' }),
+  line(2047, 'アリス', '雨だ～濡れちゃう……', '下雨了～要淋濕了……', 'ok'),
+  line(2048, '', '上手く門番を避けられない場合は、広場にいる老人に話しかけて…', '上手く門番を避けられない場合は、広場にいる老人に話しかけて…', 'kept', 'Looks like a refusal'),
+  line(2049, 'アリス', '焚き火…💗', '營火…💗', 'ok'),
+  line(2050, 'カイ', 'アリスじゃん…俺、どうするの？', '是愛麗絲嘛…我該怎麼辦？', 'edited', '', { by: 'hand' }),
+  line(2051, '', '2階のさっきの部屋で鎧に着替えるか', '去二樓剛才那間房間換上鎧甲吧', 'ok'),
+  line(2052, 'アリス', '家に帰って寝るか', '回家睡覺吧', 'ok'),
 ];
 // a 13,000-line project for the Review scroll check: the 8 above, then generated ones
 const POOL = [
   ['おはよう、先輩。今日もいい天気ですね', '早安，學長。今天天氣也很好呢'],
-  ['リコ、相変わらず距離が近いな……', '莉子還是一樣距離好近啊……'],
+  ['アリス、相変わらず歩くのが速いな……', '愛麗絲還是一樣走得好快啊……'],
   ['……あのね、ちょっと相談があるの', '……那個啊，我有點事想找你商量'],
   ['今日はもう帰ろうかな', '今天差不多該回家了吧'],
   ['どうして黙ってたの？', '為什麼一直不說話？'],
-  ['リコのこと、ずっと見てたよ', '我一直都在看著莉子喔'],
-  ['お風呂、先に入るね', '我先去洗澡囉'],
+  ['アリスのこと、ずっと待ってたよ', '我一直都在等愛麗絲喔'],
+  ['宿で先に休むね', '我先去旅店休息囉'],
   ['この続きは、また明日ね', '剩下的明天再說吧'],
 ];
-const SPEAKERS = ['リコ', '葉月', 'タクヤ', '', '', '先生'];
+const SPEAKERS = ['アリス', 'マリナ', 'カイ', '', '', '村長'];
 for (let n = 2053; n <= 15060; n++) {
   const [src, tr] = POOL[n % POOL.length];
   const kept = n % 1100 === 0, fresh = !kept && n % 33 === 0, edited = !kept && !fresh && n % 211 === 0;
@@ -192,9 +192,9 @@ const LIVE = { running: true, external: false, port: 4404, provider: 'gemma4-mer
   stats: { cached: 1204, hits: 458, misses: 746, avg_ms_new: 1100, provider: 'gemma4-mero' } };
 const SEEN = [
   { source: 'おやすみなさい、先輩', translation: '晚安，學長', edited: false, kept: false, reason: '' },
-  { source: '耳元でささやいてあげる…', translation: '我在你耳邊悄悄說…', edited: false, kept: false, reason: '' },
+  { source: '森の奥で待っています…', translation: '我在森林深處等你…', edited: false, kept: false, reason: '' },
   { source: '先輩、こっち向いて', translation: '學長，看這邊', edited: false, kept: false, reason: '' },
-  { source: 'んっ…ふぁ…', translation: '', edited: false, kept: true, reason: 'Japanese left: ふぁ' },
+  { source: 'ねむい…ふぁ…', translation: '', edited: false, kept: true, reason: 'Japanese left: ふぁ' },
   { source: 'Settings', translation: '設定', edited: false, kept: false, reason: '' },
 ];
 // 260 more, so Lines seen has a second page to scroll to
@@ -209,8 +209,8 @@ const WORDS = {};               // game root -> words
 const wordsOf = () => {
   if (!current) fail('No game is open');
   WORDS[current.root] ||= [
-    { source: 'リコ', target: '莉子', kind: 'person', old: [], fine: [] },
-    { source: '制服', target: '校服', kind: 'item', old: ['制服'], fine: [] }];
+    { source: 'アリス', target: '愛麗絲', kind: 'person', old: [], fine: [] },
+    { source: '聖剣', target: '聖劍', kind: 'item', old: ['神劍'], fine: [] }];
   return WORDS[current.root];
 };
 const isUnity = () => current && current.kind === 'unity';
@@ -262,7 +262,7 @@ function chatAnswer(text, key) {
     said('ai', '先輩 is translated as 學長 now.');
     cardOf('words', { words: [w], plan: wPlan([w]).info, blocked: '' });
   } else if (/names and items/i.test(text)) {
-    const ws = [cardWord('葉月', '葉月', 'person', []), cardWord('お風呂', '浴室', 'place', ['洗澡']), cardWord('駅', '車站', 'place', [])];
+    const ws = [cardWord('マリナ', 'マリナ', 'person', []), cardWord('宿', '旅店', 'place', ['旅館']), cardWord('駅', '車站', 'place', [])];
     said('ai', 'These come up often.');
     cardOf('words', { words: ws, plan: wPlan(ws).info, blocked: '' });
   } else if (/line/i.test(text) && key) {
@@ -278,10 +278,10 @@ const unityOn = (g) => (g.root in UNITY_INSTALLED ? UNITY_INSTALLED[g.root] : tr
 // what the live server says it is showing: a cycle of lines incl. cached, kept and skipped ones
 const LIVE_LINES = [
   ['今日もいい天気だね', '今天天氣也很好呢', 0, true, 'ok'],
-  ['耳元でささやいてあげる…', '我在你耳邊悄悄說…', 1210, false, 'ok'],
+  ['森の奥で待っています…', '我在森林深處等你…', 1210, false, 'ok'],
   ['Settings', '設定', 0, true, 'ok'],
   ['おやすみなさい、先輩', '晚安，學長', 940, false, 'ok'],
-  ['んっ…ふぁ…', 'んっ…ふぁ…', 1800, false, 'fail'],
+  ['ねむい…ふぁ…', 'ねむい…ふぁ…', 1800, false, 'fail'],
   ['Version 1.02', 'Version 1.02', 0, false, 'skip'],
   ['先輩、こっち向いて', '學長，看這邊', 310, false, 'ok'],
 ];
@@ -428,7 +428,7 @@ export const api = {
   },
   open_project_file(path = null) {
     if (job) fail('busy');
-    return openRow(GAMES[0], path || 'D:\\Backup\\カノジョ体験\\project.json');
+    return openRow(GAMES[0], path || 'D:\\Backup\\星降る丘の冒険\\project.json');
   },
   save_project_copy(path = null) {
     if (!current || !current.has_project) fail('No project is open');
@@ -467,9 +467,9 @@ export const api = {
       extract: current.has_project ? { lines: 13390, extracted_at: '2026-12-21 08:07:12', new_since_last: 395 } : null,
       coverage: current.has_project ? [
         { where: 'Set variable text', n: 181, example: '"なし"', drawn: true },
-        { where: 'Script text', n: 136, example: 'skt_learn(2, "エロスキル"…', drawn: true },
+        { where: 'Script text', n: 136, example: 'skt_learn(2, "火の魔法"…', drawn: true },
         { where: 'Achievement categories', n: 7, example: 'プロローグ', drawn: true },
-        { where: 'Variable limits, labels', n: 6, example: 'メス欲', drawn: true },
+        { where: 'Variable limits, labels', n: 6, example: '魔力', drawn: true },
         { where: 'Comments and editor labels', n: 12584, example: '◆イベント', drawn: false },
       ] : [],
       backups: clone(backupsOf(g)),
@@ -853,6 +853,6 @@ export const api = {
   },
 };
 
-openRow(GAMES[0]);                       // the dev page starts with カノジョ体験 open
+openRow(GAMES[0]);                       // the dev page starts with 星降る丘の冒険 open
 window.rpgtStub = api;
 window.rpgtDev = dev;
